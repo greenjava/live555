@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2022 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
 // State encapsulating a TLS connection
 // C++ header
 
@@ -41,6 +41,8 @@ public:
   int write(const char* data, unsigned count);
   int read(u_int8_t* buffer, unsigned bufferSize);
 
+  void nullify(); // clear the state so that the destructor will have no effect
+
 protected: // we're an abstract base class
   TLSState();
   virtual ~TLSState();
@@ -66,6 +68,14 @@ public:
 #ifndef NO_OPENSSL
 private:
   Boolean setup(int socketNum);
+  Boolean setupContinue(int socketNum);// called to complete "setup()" (perhaps via a callback)
+#ifdef CLIENT_TLS_SETUP_EXTRA
+  // If you want to do some extra work during the client TLS setup (e.g., to check the server's
+  // certificate), then you would do so by defining CLIENT_TLS_SETUP_EXTRA during
+  // the compilation, and implementing this member function (which, if it succeeds, must
+  // eventually cause "setupContinue()" to be called:
+  Boolean setupExtra(int socketNum);
+#endif
 
 private:
   class RTSPClient& fClient;
@@ -78,6 +88,7 @@ public:
   virtual ~ServerTLSState();
 
   void setCertificateAndPrivateKeyFileNames(char const* certFileName, char const* privKeyFileName);
+  void assignStateFrom(ServerTLSState const& from);
 
   int accept(int socketNum); // returns: <0 (error), 0 (pending), >0 (success)
 
