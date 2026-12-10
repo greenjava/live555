@@ -69,11 +69,10 @@ jobs:
             echo "ref=$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
           fi
 
+  # Stable platforms: a failure here fails the workflow.
   build:
     needs: prepare
     runs-on: ${{ matrix.os }}
-    # Experimental platforms must not prevent the Linux assets from being published.
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,24 +92,6 @@ jobs:
             config: linux-no-openssl
             format: tar.gz
             strip: 1
-          - label: macos-x86_64
-            os: macos-13
-            config: macosx-ci
-            format: tar.gz
-            strip: 1
-            experimental: true
-          - label: macos-arm64
-            os: macos-14
-            config: macosx-ci
-            format: tar.gz
-            strip: 1
-            experimental: true
-          - label: windows-x86_64-mingw
-            os: ubuntu-latest
-            config: mingw-ci
-            format: zip
-            strip: 0
-            experimental: true
 
     steps:
       - uses: actions/checkout@v4
@@ -118,21 +99,67 @@ jobs:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
 
-      - name: Install build dependencies (Linux)
-        if: startswith(matrix.label, 'linux-')
+      - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y libssl-dev
 
-      - name: Install build dependencies (MinGW cross-compilation)
-        if: matrix.config == 'mingw-ci'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mingw-w64 zip
+      - name: Build and package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          STRIP: ${{ matrix.strip }}
+        run: ./.github/scripts/build-live555.sh "${{ matrix.label }}" "${{ matrix.config }}" "${{ matrix.format }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}
+          path: dist/live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}.${{ matrix.format }}
+          if-no-files-found: error
+
+  # Platforms that cannot be validated from the maintenance machine: a failure
+  # is reported but does not prevent the other archives from being published.
+  build-extra:
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-x86_64
+            os: macos-13
+            target: macos
+            config: macosx-ci
+            format: tar.gz
+            strip: 1
+          - label: macos-arm64
+            os: macos-14
+            target: macos
+            config: macosx-ci
+            format: tar.gz
+            strip: 1
+          - label: windows-x86_64-mingw
+            os: ubuntu-latest
+            target: mingw
+            config: mingw-ci
+            format: zip
+            strip: 0
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          fetch-depth: 0
 
       - name: Install build dependencies (macOS)
-        if: matrix.config == 'macosx-ci'
+        if: matrix.target == 'macos'
         run: |
           brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
           echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies (MinGW cross-compilation)
+        if: matrix.target == 'mingw'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 zip
 
       - name: Build and package
         env:
@@ -147,8 +174,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [prepare, build]
-    if: always() && needs.prepare.result == 'success' && needs.build.result != 'cancelled' && !cancelled()
+    needs: [prepare, build, build-extra]
+    if: always() && needs.prepare.result == 'success' && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -168,7 +195,8 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          if [[ -z $(ls -A dist) ]]; then
+          mkdir -p dist
+          if [ -z "$(ls -A dist)" ]; then
             echo "::error::no archive was built, nothing to publish"
             exit 1
           fi
