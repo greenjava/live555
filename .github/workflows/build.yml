@@ -1,8 +1,8 @@
 name: Build release binaries
 
-# Builds the tagged release on every supported platform and attaches the
-# archives to the GitHub release. Runs after the update workflow (a tag pushed
-# with GITHUB_TOKEN does not emit a "push tag" event), and on manual tags.
+# Builds the tagged release on Linux and Windows and attaches the archives to
+# the GitHub release. Runs after the update workflow (a tag pushed with
+# GITHUB_TOKEN does not emit a "push tag" event), and on manual tags.
 on:
   workflow_run:
     workflows: ['Update to latest live555 release']
@@ -69,7 +69,6 @@ jobs:
             echo "ref=$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
           fi
 
-  # Stable platforms: a failure here fails the workflow.
   build:
     needs: prepare
     runs-on: ${{ matrix.os }}
@@ -114,49 +113,18 @@ jobs:
           path: dist/live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}.${{ matrix.format }}
           if-no-files-found: error
 
-  # Platforms that cannot be validated from the maintenance machine: a failure
-  # is reported but does not prevent the other archives from being published.
-  build-extra:
+  # Windows binaries are cross-compiled with MinGW on a Linux runner, because
+  # the upstream nmake files target a 1990s Visual Studio layout.
+  build-windows:
     needs: prepare
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: macos-x86_64
-            os: macos-13
-            target: macos
-            config: macosx-ci
-            format: tar.gz
-            strip: 1
-          - label: macos-arm64
-            os: macos-14
-            target: macos
-            config: macosx-ci
-            format: tar.gz
-            strip: 1
-          - label: windows-x86_64-mingw
-            os: ubuntu-latest
-            target: mingw
-            config: mingw-ci
-            format: zip
-            strip: 0
-
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
 
-      - name: Install build dependencies (macOS)
-        if: matrix.target == 'macos'
-        run: |
-          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
-          echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-
-      - name: Install build dependencies (MinGW cross-compilation)
-        if: matrix.target == 'mingw'
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y mingw-w64 zip
@@ -164,17 +132,17 @@ jobs:
       - name: Build and package
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          STRIP: ${{ matrix.strip }}
-        run: ./.github/scripts/build-live555.sh "${{ matrix.label }}" "${{ matrix.config }}" "${{ matrix.format }}"
+          STRIP: 1
+        run: ./.github/scripts/build-live555.sh windows-x86_64-mingw mingw-ci zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}
-          path: dist/live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}.${{ matrix.format }}
+          name: live555-${{ needs.prepare.outputs.version }}-windows-x86_64-mingw
+          path: dist/live555-${{ needs.prepare.outputs.version }}-windows-x86_64-mingw.zip
           if-no-files-found: error
 
   publish:
-    needs: [prepare, build, build-extra]
+    needs: [prepare, build, build-windows]
     if: always() && needs.prepare.result == 'success' && !cancelled()
     runs-on: ubuntu-latest
     steps:
