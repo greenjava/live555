@@ -1,0 +1,65 @@
+name: Update to latest live555 release
+
+# Checks download.live555.com once a day; when a new release is published, the
+# repository is synchronised with the official tarball, committed and tagged.
+on:
+  schedule:
+    - cron: '17 5 * * *' # daily, 05:17 UTC (GitHub may delay scheduled runs)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only report what would change (no commit, no tag, no push)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-live555
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags are needed to spot the previous release
+          # A PAT here (instead of GITHUB_TOKEN) makes the resulting tag/commit
+          # trigger your other workflows; GITHUB_TOKEN pushes do not.
+          token: ${{ secrets.LIVE555_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: true
+
+      - name: Configure git
+        run: |
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Synchronise with the latest live555 release
+        env:
+          BRANCH: ${{ github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          PUSH: ${{ inputs.dry_run && '0' || '1' }}
+        run: ./.github/scripts/update-live555.sh
+
+      # A tag pushed with GITHUB_TOKEN does not trigger the release workflow,
+      # so the release is published from here as well (the script is idempotent).
+      - name: Publish GitHub release
+        if: inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.LIVE555_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+        run: ./.github/scripts/publish-release.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          latest="$(git tag --list --sort=-v:refname | head -n 1)"
+          {
+            echo "### live555 mirror"
+            echo
+            echo "- latest tag: \`${latest:-none}\`"
+            echo "- HEAD: \`$(git rev-parse --short HEAD)\`"
+            echo "- status: \`$(git status --porcelain | wc -l)\` uncommitted change(s)"
+          } >> "$GITHUB_STEP_SUMMARY"

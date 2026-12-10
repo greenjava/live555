@@ -1,0 +1,37 @@
+name: Publish GitHub release
+
+# Publishes a GitHub release for every release tag (tag == release date).
+# Useful for tags pushed by hand: tags created by the update workflow with
+# GITHUB_TOKEN do not trigger this workflow, that one publishes its own release.
+on:
+  push:
+    tags:
+      - '20*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (default: tag on HEAD)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.LIVE555_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: ./.github/scripts/publish-release.sh
