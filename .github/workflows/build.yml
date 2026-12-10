@@ -35,7 +35,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       ref: ${{ steps.version.outputs.ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -93,7 +93,7 @@ jobs:
             strip: 1
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
@@ -107,7 +107,7 @@ jobs:
           STRIP: ${{ matrix.strip }}
         run: ./.github/scripts/build-live555.sh "${{ matrix.label }}" "${{ matrix.config }}" "${{ matrix.format }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}
           path: dist/live555-${{ needs.prepare.outputs.version }}-${{ matrix.label }}.${{ matrix.format }}
@@ -119,7 +119,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
@@ -135,7 +135,7 @@ jobs:
           STRIP: 1
         run: ./.github/scripts/build-live555.sh windows-x86_64-mingw mingw-ci zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: live555-${{ needs.prepare.outputs.version }}-windows-x86_64-mingw
           path: dist/live555-${{ needs.prepare.outputs.version }}-windows-x86_64-mingw.zip
@@ -146,12 +146,12 @@ jobs:
     if: always() && needs.prepare.result == 'success' && !cancelled()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           pattern: live555-*
@@ -177,5 +177,8 @@ jobs:
             echo "::error::release $VERSION does not exist and could not be created"
             exit 1
           fi
+          # Checksums, so that downloads can be verified.
+          (cd dist && sha256sum live555-* > SHA256SUMS)
           ls -l dist
+          cat dist/SHA256SUMS
           gh release upload "$VERSION" dist/* --clobber
