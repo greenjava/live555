@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A parser for a Matroska file.
 // Implementation
 
@@ -115,14 +115,17 @@ void MatroskaFileParser::continueParsing() {
   if (fOnEndFunc != NULL) (*fOnEndFunc)(fOnEndClientData);
 }
 
+#define INTERNAL_PARSER_RESET 2
+
 Boolean MatroskaFileParser::parse() {
   Boolean areDone = False;
 
   if (fInputSource->isCurrentlyAwaitingData()) return False;
       // Our input source is currently being read. Wait until that read completes
-  try {
-    skipRemainingHeaderBytes(True); // if any
-    do {
+  do {
+    try {
+      skipRemainingHeaderBytes(True); // if any
+
       if (fInputSource->isCurrentlyAwaitingData()) return False;
           // Our input source is currently being read. Wait until that read completes
 
@@ -182,15 +185,15 @@ Boolean MatroskaFileParser::parse() {
 	  break;
 	}
       }
-    } while (!areDone);
-
-    return True;
-  } catch (int /*e*/) {
+    } catch (int e) {
 #ifdef DEBUG
-    fprintf(stderr, "MatroskaFileParser::parse() EXCEPTION (This is normal behavior - *not* an error)\n");
+      fprintf(stderr, "MatroskaFileParser::parse() EXCEPTION(%d) (This is normal behavior - *not* an error)\n", e);
 #endif
-    return False;  // the parsing got interrupted
-  }
+      if (e != INTERNAL_PARSER_RESET) return False;  // we await more data
+    }
+  } while (!areDone);
+
+  return True;
 }
 
 Boolean MatroskaFileParser::parseStartOfFile() {
@@ -321,7 +324,7 @@ Boolean MatroskaFileParser::parseTrack() {
   MatroskaTrack* track = NULL;
   EBMLId id;
   EBMLDataSize size;
-  while (fCurOffsetInFile < fLimitOffsetInFile) {
+  while (fLimitOffsetInFile == 0 || fCurOffsetInFile < fLimitOffsetInFile) {
     while (!parseEBMLIdAndSize(id, size)) {}
 #ifdef DEBUG
     if (id == MATROSKA_ID_TRACK_ENTRY) fprintf(stderr, "\n"); // makes debugging output easier to read
@@ -340,7 +343,8 @@ Boolean MatroskaFileParser::parseTrack() {
 #ifdef DEBUG
 	  fprintf(stderr, "\tTrack Number %d\n", trackNumber);
 #endif
-	  if (track != NULL && trackNumber != 0) {
+	  if (track != NULL && trackNumber != 0
+	      && track->trackNumber == 0 /* this track doesn't already have a number */) {
 	    track->trackNumber = trackNumber;
 	    fOurFile.addTrack(track, trackNumber);
 	  }
@@ -489,12 +493,11 @@ Boolean MatroskaFileParser::parseTrack() {
       }
       case MATROSKA_ID_CODEC_PRIVATE: {
 	u_int8_t* codecPrivate;
-	unsigned codecPrivateSize;
-	if (parseEBMLVal_binary(size, codecPrivate)) {
-	  codecPrivateSize = (unsigned)size.val();
+	u_int32_t codecPrivateSize;
+	if (parseEBMLVal_binary_constrainSize(size, codecPrivateSize, codecPrivate)) {
 #ifdef DEBUG
 	  fprintf(stderr, "\tCodec Private: ");
-	  for (unsigned i = 0; i < codecPrivateSize; ++i) fprintf(stderr, "%02x:", codecPrivate[i]);
+	  for (u_int32_t i = 0; i < codecPrivateSize; ++i) fprintf(stderr, "%02x:", codecPrivate[i]);
 	  fprintf(stderr, "\n");
 #endif
 	  if (track != NULL) {
@@ -654,12 +657,11 @@ Boolean MatroskaFileParser::parseTrack() {
       }
       case MATROSKA_ID_CONTENT_COMP_SETTINGS: {
 	u_int8_t* headerStrippedBytes;
-	unsigned headerStrippedBytesSize;
-	if (parseEBMLVal_binary(size, headerStrippedBytes)) {
-	  headerStrippedBytesSize = (unsigned)size.val();
+	u_int32_t headerStrippedBytesSize;
+	if (parseEBMLVal_binary_constrainSize(size, headerStrippedBytesSize, headerStrippedBytes)) {
 #ifdef DEBUG
 	  fprintf(stderr, "\tHeader Stripped Bytes: ");
-	  for (unsigned i = 0; i < headerStrippedBytesSize; ++i) fprintf(stderr, "%02x:", headerStrippedBytes[i]);
+	  for (u_int32_t i = 0; i < headerStrippedBytesSize; ++i) fprintf(stderr, "%02x:", headerStrippedBytes[i]);
 	  fprintf(stderr, "\n");
 #endif
 	  if (track != NULL) {
@@ -678,9 +680,8 @@ Boolean MatroskaFileParser::parseTrack() {
       }
       case MATROSKA_ID_COLOR_SPACE: {
 	u_int8_t* colourSpace;
-	unsigned colourSpaceSize;
-	if (parseEBMLVal_binary(size, colourSpace)) {
-	  colourSpaceSize = (unsigned)size.val();
+	u_int32_t colourSpaceSize;
+	if (parseEBMLVal_binary_constrainSize(size, colourSpaceSize, colourSpace)) {
 #ifdef DEBUG
 	  fprintf(stderr, "\tColor space : %02x %02x %02x %02x\n", colourSpace[0], colourSpace[1], colourSpace[2], colourSpace[3]);
 #endif
@@ -871,7 +872,7 @@ Boolean MatroskaFileParser::parseCues() {
   double currentCueTime = 0.0;
   u_int64_t currentClusterOffsetInFile = 0;
 
-  while (fCurOffsetInFile < fLimitOffsetInFile) {
+  while (fLimitOffsetInFile == 0 || fCurOffsetInFile < fLimitOffsetInFile) {
     while (!parseEBMLIdAndSize(id, size)) {}
 #ifdef DEBUG_CUES
     if (id == MATROSKA_ID_CUE_POINT) fprintf(stderr, "\n"); // makes debugging output easier to read
@@ -1326,13 +1327,18 @@ Boolean MatroskaFileParser::parseEBMLNumber(EBMLNumber& num) {
   u_int8_t bitmask = 0x80;
   for (i = 0; i < EBML_NUMBER_MAX_LEN; ++i) {
     while (1) {
-      if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) return False; // We've hit our pre-set limit
+      if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) {
+	// We've hit our pre-set limit within the file, and can't continue parsing.
+	// Throw an exception to reset the parser:
+	fLimitOffsetInFile = 0;
+	throw INTERNAL_PARSER_RESET;
+      }
       num.data[i] = get1Byte();
       ++fCurOffsetInFile;
+      setParseState(); // ensures that we make forward progress if the parsing gets interrupted
 
       // If we're looking for an id, skip any leading bytes that don't contain a '1' in the first 4 bits:
       if (i == 0/*we're a leading byte*/ && !num.stripLeading1/*we're looking for an id*/ && (num.data[i]&0xF0) == 0) {
-	setParseState(); // ensures that we make forward progress if the parsing gets interrupted
 	continue;
       }
       break;
@@ -1354,13 +1360,18 @@ Boolean MatroskaFileParser::parseEBMLIdAndSize(EBMLId& id, EBMLDataSize& size) {
   return parseEBMLNumber(id) && parseEBMLNumber(size);
 }
 
-Boolean MatroskaFileParser::parseEBMLVal_unsigned64(EBMLDataSize& size, u_int64_t& result) {
+Boolean MatroskaFileParser::parseEBMLVal_unsigned64(EBMLDataSize const& size, u_int64_t& result) {
   u_int64_t sv = size.val();
   if (sv > 8) return False; // size too large
 
   result = 0; // initially
   for (unsigned i = (unsigned)sv; i > 0; --i) {
-    if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) return False; // We've hit our pre-set limit
+    if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) {
+      // We've hit our pre-set limit within the file, and can't continue parsing.
+      // Throw an exception to reset the parser:
+      fLimitOffsetInFile = 0;
+      throw INTERNAL_PARSER_RESET;
+    }
 
     u_int8_t c = get1Byte();
     ++fCurOffsetInFile;
@@ -1371,7 +1382,7 @@ Boolean MatroskaFileParser::parseEBMLVal_unsigned64(EBMLDataSize& size, u_int64_
   return True;
 }
 
-Boolean MatroskaFileParser::parseEBMLVal_unsigned(EBMLDataSize& size, unsigned& result) {
+Boolean MatroskaFileParser::parseEBMLVal_unsigned(EBMLDataSize const& size, unsigned& result) {
   if (size.val() > 4) return False; // size too large
 
   u_int64_t result64;
@@ -1382,7 +1393,7 @@ Boolean MatroskaFileParser::parseEBMLVal_unsigned(EBMLDataSize& size, unsigned& 
   return True;
 }
 
-Boolean MatroskaFileParser::parseEBMLVal_float(EBMLDataSize& size, float& result) {
+Boolean MatroskaFileParser::parseEBMLVal_float(EBMLDataSize const& size, float& result) {
   if (size.val() == 4) {
     // Normal case.  Read the value as if it were a 4-byte integer, then copy it to the 'float' result:
     unsigned resultAsUnsigned;
@@ -1408,15 +1419,20 @@ Boolean MatroskaFileParser::parseEBMLVal_float(EBMLDataSize& size, float& result
   }
 }
 
-Boolean MatroskaFileParser::parseEBMLVal_string(EBMLDataSize& size, char*& result) {
-  unsigned resultLength = (unsigned)size.val();
+Boolean MatroskaFileParser::parseEBMLVal_string(EBMLDataSize const& size, char*& result) {
+  u_int64_t resultLength = size.val();
   result = new char[resultLength + 1]; // allow for the trailing '\0'
   if (result == NULL) return False;
 
   char* p = result;
-  unsigned i;
+  u_int64_t i;
   for (i = 0; i < resultLength; ++i) {
-    if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) break; // We've hit our pre-set limit
+    if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) {
+      // We've hit our pre-set limit within the file, and can't continue parsing.
+      // Throw an exception to reset the parser:
+      fLimitOffsetInFile = 0;
+      throw INTERNAL_PARSER_RESET;
+    }
 
     u_int8_t c = get1Byte();
     ++fCurOffsetInFile;
@@ -1433,15 +1449,20 @@ Boolean MatroskaFileParser::parseEBMLVal_string(EBMLDataSize& size, char*& resul
   return True;
 }
 
-Boolean MatroskaFileParser::parseEBMLVal_binary(EBMLDataSize& size, u_int8_t*& result) {
-  unsigned resultLength = (unsigned)size.val();
+Boolean MatroskaFileParser::parseEBMLVal_binary(EBMLDataSize const& size, u_int8_t*& result) {
+  u_int64_t resultLength = size.val();
   result = new u_int8_t[resultLength];
   if (result == NULL) return False;
 
   u_int8_t* p = result;
-  unsigned i;
+  u_int64_t i;
   for (i = 0; i < resultLength; ++i) {
-    if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) break; // We've hit our pre-set limit
+    if (fLimitOffsetInFile > 0 && fCurOffsetInFile > fLimitOffsetInFile) {
+      // We've hit our pre-set limit within the file, and can't continue parsing.
+      // Throw an exception to reset the parser:
+      fLimitOffsetInFile = 0;
+      throw INTERNAL_PARSER_RESET;
+    }
 
     u_int8_t c = get1Byte();
     ++fCurOffsetInFile;
@@ -1449,11 +1470,28 @@ Boolean MatroskaFileParser::parseEBMLVal_binary(EBMLDataSize& size, u_int8_t*& r
     *p++ = c;
   }
   if (i < resultLength) { // an error occurred
-    delete[] result;
-    result = NULL;
+    delete[] result; result = NULL;
     return False;
   }
 
+  return True;
+}
+
+Boolean MatroskaFileParser
+::parseEBMLVal_binary_constrainSize(EBMLDataSize const& size, u_int32_t& length, u_int8_t*& result) {
+  if (!parseEBMLVal_binary(size, result)) {
+    length = 0;
+    return False;
+  }
+
+  if (size.val() > (u_int64_t)0xFFFFFFFF) {
+    // size would not fit into 32 bits => reject this
+    delete[] result; result = NULL;
+    length = 0;
+    return False;
+  }
+
+  length = (u_int32_t)size.val();
   return True;
 }
 

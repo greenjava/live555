@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A 'ServerMediaSubsession' object that creates new, unicast, "RTPSink"s
 // on demand.
 // Implementation
@@ -31,7 +31,7 @@ OnDemandServerMediaSubsession
     fSDPLines(NULL), fMIKEYStateMessage(NULL), fMIKEYStateMessageSize(0),
     fReuseFirstSource(reuseFirstSource),
     fMultiplexRTCPWithRTP(multiplexRTCPWithRTP), fLastStreamToken(NULL),
-    fAppHandlerTask(NULL), fAppHandlerClientData(NULL) {
+    fAppHandlerTask(NULL), fAppHandlerClientData(NULL), fDoNotDisturb(False) {
   fDestinationsHashTable = HashTable::create(ONE_WORD_HASH_KEYS);
   if (fMultiplexRTCPWithRTP) {
     fInitialPortNum = initialPortNum;
@@ -115,7 +115,7 @@ void OnDemandServerMediaSubsession
 		      struct sockaddr_storage const& clientAddress,
 		      Port const& clientRTPPort,
 		      Port const& clientRTCPPort,
-		      int tcpSocketNum,
+		      Boolean streamUsingTCP,
 		      unsigned char rtpChannelId,
 		      unsigned char rtcpChannelId,
 		      TLSState* tlsState,
@@ -125,6 +125,8 @@ void OnDemandServerMediaSubsession
 		      Port& serverRTPPort,
 		      Port& serverRTCPPort,
 		      void*& streamToken) {
+  fDoNotDisturb = True; // a hack to prevent a nested inner loop (if any) from deleting our state until we're done
+
   if (addressIsNull(destinationAddress)) {
     // normal case - use the client address as the destination address:
     destinationAddress = clientAddress;
@@ -140,7 +142,7 @@ void OnDemandServerMediaSubsession
     streamToken = fLastStreamToken;
   } else {
     // Normal case: Create a new media source:
-    unsigned streamBitrate;
+    unsigned streamBitrate = 0;
     FramedSource* mediaSource
       = createNewStreamSource(clientSessionId, streamBitrate);
 
@@ -151,7 +153,7 @@ void OnDemandServerMediaSubsession
     Groupsock* rtpGroupsock = NULL;
     Groupsock* rtcpGroupsock = NULL;
 
-    if (clientRTPPort.num() != 0 || tcpSocketNum >= 0) { // Normal case: Create destinations
+    if (clientRTPPort.num() != 0 || streamUsingTCP) { // Normal case: Create destinations
       portNumBits serverPortNum;
       if (clientRTCPPort.num() == 0) {
 	// We're streaming raw UDP (not RTP). Create a single groupsock:
@@ -160,6 +162,7 @@ void OnDemandServerMediaSubsession
 	  serverRTPPort = serverPortNum;
 	  rtpGroupsock = createGroupsock(nullAddress(destinationAddress.ss_family), serverRTPPort);
 	  if (rtpGroupsock->socketNum() >= 0) break; // success
+	  delete rtpGroupsock;
 	}
 
 	udpSink = BasicUDPSink::createNew(envir(), rtpGroupsock);
@@ -228,33 +231,39 @@ void OnDemandServerMediaSubsession
 
   // Record these destinations as being for this client session id:
   Destinations* destinations;
-  if (tcpSocketNum < 0) { // UDP
+  if (streamUsingTCP) {
+    destinations = new Destinations(rtpChannelId, rtcpChannelId, tlsState);
+  } else { // UDP
     destinations = new Destinations(destinationAddress, clientRTPPort, clientRTCPPort);
-  } else { // TCP
-    destinations = new Destinations(tcpSocketNum, rtpChannelId, rtcpChannelId, tlsState);
   }
-  fDestinationsHashTable->Add((char const*)clientSessionId, destinations);
+  Destinations* prevDestinations
+    = (Destinations*)fDestinationsHashTable->Add((char const*)clientSessionId, destinations);
+  delete prevDestinations;
+
+  fDoNotDisturb = False;
 }
 
-void OnDemandServerMediaSubsession::startStream(unsigned clientSessionId,
-						void* streamToken,
-						TaskFunc* rtcpRRHandler,
-						void* rtcpRRHandlerClientData,
-						unsigned short& rtpSeqNum,
-						unsigned& rtpTimestamp,
-						ServerRequestAlternativeByteHandler* serverRequestAlternativeByteHandler,
-						void* serverRequestAlternativeByteHandlerClientData) {
+void OnDemandServerMediaSubsession
+::startStream(unsigned clientSessionId, void* streamToken, int tcpSocketNum,
+	      TaskFunc* rtcpRRHandler, void* rtcpRRHandlerClientData,
+	      unsigned short& rtpSeqNum,
+	      unsigned& rtpTimestamp,
+	      ServerRequestAlternativeByteHandler* serverRequestAlternativeByteHandler,
+	      void* serverRequestAlternativeByteHandlerClientData) {
   StreamState* streamState = (StreamState*)streamToken;
-  Destinations* destinations
-    = (Destinations*)(fDestinationsHashTable->Lookup((char const*)clientSessionId));
   if (streamState != NULL) {
-    streamState->startPlaying(destinations, clientSessionId,
-			      rtcpRRHandler, rtcpRRHandlerClientData,
-			      serverRequestAlternativeByteHandler, serverRequestAlternativeByteHandlerClientData);
-    RTPSink* rtpSink = streamState->rtpSink(); // alias
-    if (rtpSink != NULL) {
-      rtpSeqNum = rtpSink->currentSeqNo();
-      rtpTimestamp = rtpSink->presetNextTimestamp();
+    Destinations* destinations
+      = (Destinations*)(fDestinationsHashTable->Lookup((char const*)clientSessionId));
+    if (destinations != NULL) {
+      destinations->tcpSocketNum = tcpSocketNum;
+      streamState->startPlaying(destinations, clientSessionId,
+				rtcpRRHandler, rtcpRRHandlerClientData,
+				serverRequestAlternativeByteHandler, serverRequestAlternativeByteHandlerClientData);
+      RTPSink* rtpSink = streamState->rtpSink(); // alias
+      if (rtpSink != NULL) {
+	rtpSeqNum = rtpSink->currentSeqNo();
+	rtpTimestamp = rtpSink->presetNextTimestamp();
+      }
     }
   }
 }
@@ -364,8 +373,9 @@ void OnDemandServerMediaSubsession
   rtcp = streamState->rtcpInstance();
 }
 
-void OnDemandServerMediaSubsession::deleteStream(unsigned clientSessionId,
-						 void*& streamToken) {
+Boolean OnDemandServerMediaSubsession::deleteStream(unsigned clientSessionId, void*& streamToken) {
+  if (fDoNotDisturb) return False;
+  
   StreamState* streamState = (StreamState*)streamToken;
 
   // Look up (and remove) the destinations for this client session:
@@ -389,6 +399,8 @@ void OnDemandServerMediaSubsession::deleteStream(unsigned clientSessionId,
 
   // Finally, delete the destinations themselves:
   delete destinations;
+
+  return True;
 }
 
 char const* OnDemandServerMediaSubsession
@@ -489,7 +501,7 @@ void OnDemandServerMediaSubsession
     + strlen(auxSDPLine)
     + strlen(trackId());
   char* sdpLines = new char[sdpFmtSize];
-  sprintf(sdpLines, sdpFmt,
+  snprintf(sdpLines, sdpFmtSize, sdpFmt,
 	  mediaType, // m= <media>
 	  portNumForSDP, // m= <port>
 	  fParentSession->streamingUsesSRTP ? "S" : "",
@@ -546,8 +558,6 @@ void StreamState
 	       TaskFunc* rtcpRRHandler, void* rtcpRRHandlerClientData,
 	       ServerRequestAlternativeByteHandler* serverRequestAlternativeByteHandler,
 	       void* serverRequestAlternativeByteHandlerClientData) {
-  if (dests == NULL) return;
-
   if (fRTCPInstance == NULL && fRTPSink != NULL) {
     // Create (and start) a 'RTCP instance' for this RTP sink:
     fRTCPInstance = fMaster.createRTCP(fRTCPgs, fTotalBW, (unsigned char*)fMaster.fCNAME, fRTPSink);

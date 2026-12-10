@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // AMR Audio RTP Sources (RFC 4867)
 // Implementation
 
@@ -123,6 +123,9 @@ AMRAudioRTPSource::createNew(UsageEnvironment& env,
   // Perform sanity checks on the input parameters:
   if (robustSortingOrder) {
     env << "AMRAudioRTPSource::createNew(): 'Robust sorting order' was specified, but we don't yet support this!\n";
+    return NULL;
+  } else if (numChannels == 0) {
+    env << "AMRAudioRTPSource::createNew(): The \"number of channels\" parameter is zero!!\n";
     return NULL;
   } else if (numChannels > MAX_NUM_CHANNELS) {
     env << "AMRAudioRTPSource::createNew(): The \"number of channels\" parameter ("

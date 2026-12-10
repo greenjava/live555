@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A generic media server class, used to implement a RTSP server, and any other server that uses
 //  "ServerMediaSession" objects to describe media to be served.
 // Implementation
@@ -54,9 +54,9 @@ struct lsmsMemberFunctionRecord {
   void (GenericMediaServer::*fMemberFunc)(ServerMediaSession*);
 };
 
-static void lsmsMemberFunctionCompletionFunc(void* clientData, ServerMediaSession* sessionLookedUp) {
+static void lsmsMemberFunctionCompletionFunc(void* clientData, ServerMediaSession* smsLookedUp) {
   lsmsMemberFunctionRecord* memberFunctionRecord = (lsmsMemberFunctionRecord*)clientData;
-  (memberFunctionRecord->fServer->*(memberFunctionRecord->fMemberFunc))(sessionLookedUp);
+  (memberFunctionRecord->fServer->*(memberFunctionRecord->fMemberFunc))(smsLookedUp);
   delete memberFunctionRecord;
 }
 
@@ -259,6 +259,8 @@ void GenericMediaServer
 
 ////////// GenericMediaServer::ClientConnection implementation //////////
 
+static u_int32_t lastClientConnectionId = 0; // identifies each connection (can wrap around)
+
 GenericMediaServer::ClientConnection
 ::ClientConnection(GenericMediaServer& ourServer,
 		   int clientSocket, struct sockaddr_storage const& clientAddr,
@@ -267,7 +269,10 @@ GenericMediaServer::ClientConnection
   fInputTLS = fOutputTLS = &fTLS;
 
   // Add ourself to our 'client connections' table:
-  fOurServer.fClientConnections->Add((char const*)this, this);
+  do {
+    fConnectionId = ++lastClientConnectionId;
+  } while (fOurServer.fClientConnections->Lookup((char const*)fConnectionId) != NULL);
+  fOurServer.fClientConnections->Add((char const*)fConnectionId, this);
   
   if (useTLS) {
     // Perform extra processing to handle a TLS connection:
@@ -286,7 +291,7 @@ GenericMediaServer::ClientConnection
 
 GenericMediaServer::ClientConnection::~ClientConnection() {
   // Remove ourself from the server's 'client connections' hash table before we go:
-  fOurServer.fClientConnections->Remove((char const*)this);
+  fOurServer.fClientConnections->Remove((char const*)fConnectionId);
   
   closeSockets();
 }
@@ -333,6 +338,11 @@ void GenericMediaServer::ClientConnection::resetRequestBuffer() {
   fRequestBufferBytesLeft = sizeof fRequestBuffer;
 }
 
+GenericMediaServer::ClientConnection* GenericMediaServer
+::lookupClientConnection(u_int32_t connectionId) const {
+  return (class ClientConnection*)(fClientConnections->Lookup((char const*)connectionId));
+}
+
 
 ////////// GenericMediaServer::ClientSession implementation //////////
 
@@ -348,8 +358,9 @@ GenericMediaServer::ClientSession::~ClientSession() {
   envir().taskScheduler().unscheduleDelayedTask(fLivenessCheckTask);
 
   // Remove ourself from the server's 'client sessions' hash table before we go:
-  char sessionIdStr[8+1];
-  sprintf(sessionIdStr, "%08X", fOurSessionId);
+  size_t const sessionIdStrSize = 8+1;
+  char sessionIdStr[sessionIdStrSize];
+  snprintf(sessionIdStr, sessionIdStrSize, "%08X", fOurSessionId);
   fOurServer.fClientSessions->Remove(sessionIdStr);
   
   if (fOurServerMediaSession != NULL) {
@@ -403,7 +414,9 @@ GenericMediaServer::ClientSession* GenericMediaServer::createNewClientSessionWit
   // because that has a special use by some servers.  Similarly, we avoid choosing the same
   // session id twice in a row.)
   do {
-    sessionId = (u_int32_t)our_random32();
+    struct timeval timeNow;
+    gettimeofday(&timeNow, NULL);
+    sessionId = (u_int32_t)(our_random32() ^ timeNow.tv_sec ^ timeNow.tv_usec);
     snprintf(sessionIdStr, sizeof sessionIdStr, "%08X", sessionId);
   } while (sessionId == 0 || sessionId == fPreviousClientSessionId
 	   || lookupClientSession(sessionIdStr) != NULL);

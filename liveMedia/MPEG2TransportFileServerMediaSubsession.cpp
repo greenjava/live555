@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A 'ServerMediaSubsession' object that creates new, unicast, "RTPSink"s
 // on demand, from a MPEG-2 Transport Stream file.
 // Implementation
@@ -73,8 +73,9 @@ MPEG2TransportFileServerMediaSubsession
 // The product of these two numbers must be enough to fit within a network packet
 
 void MPEG2TransportFileServerMediaSubsession
-::startStream(unsigned clientSessionId, void* streamToken, TaskFunc* rtcpRRHandler,
-	      void* rtcpRRHandlerClientData, unsigned short& rtpSeqNum,
+::startStream(unsigned clientSessionId, void* streamToken, int tcpSocketNum,
+	      TaskFunc* rtcpRRHandler, void* rtcpRRHandlerClientData,
+	      unsigned short& rtpSeqNum,
 	      unsigned& rtpTimestamp,
 	      ServerRequestAlternativeByteHandler* serverRequestAlternativeByteHandler,
 	      void* serverRequestAlternativeByteHandlerClientData) {
@@ -91,7 +92,7 @@ void MPEG2TransportFileServerMediaSubsession
   }
 
   // Call the original, default version of this routine:
-  OnDemandServerMediaSubsession::startStream(clientSessionId, streamToken,
+  OnDemandServerMediaSubsession::startStream(clientSessionId, streamToken, tcpSocketNum,
 					     rtcpRRHandler, rtcpRRHandlerClientData,
 					     rtpSeqNum, rtpTimestamp,
 					     serverRequestAlternativeByteHandler, serverRequestAlternativeByteHandlerClientData);
@@ -138,7 +139,7 @@ void MPEG2TransportFileServerMediaSubsession
   OnDemandServerMediaSubsession::setStreamScale(clientSessionId, streamToken, scale);
 }
 
-void MPEG2TransportFileServerMediaSubsession
+Boolean MPEG2TransportFileServerMediaSubsession
 ::deleteStream(unsigned clientSessionId, void*& streamToken) {
   if (fIndexFile != NULL) { // we support 'trick play'
     ClientTrickPlayState* client = lookupClient(clientSessionId);
@@ -148,7 +149,7 @@ void MPEG2TransportFileServerMediaSubsession
   }
 
   // Call the original, default version of this routine:
-  OnDemandServerMediaSubsession::deleteStream(clientSessionId, streamToken);
+  return OnDemandServerMediaSubsession::deleteStream(clientSessionId, streamToken);
 }
 
 ClientTrickPlayState* MPEG2TransportFileServerMediaSubsession::newClientTrickPlayState() {

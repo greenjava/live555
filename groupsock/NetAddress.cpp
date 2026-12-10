@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "groupsock"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // Network Addresses
 // Implementation
 
@@ -475,8 +475,9 @@ AddressString::AddressString(struct sockaddr_storage const& addr) {
       break;
     }
     default: {
-      fVal = new char[200]; // more than enough for this error message
-      sprintf(fVal, "(unknown address family %d)", addr.ss_family);
+      size_t const msgMaxSize = 200; // more than enough for this error message
+      fVal = new char[msgMaxSize]; // more than enough for this error message
+      snprintf(fVal, msgMaxSize, "(unknown address family %d)", addr.ss_family);
       break;
     }
   }

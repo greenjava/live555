@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // Media
 // Implementation
 
@@ -153,10 +153,8 @@ void MediaLookupTable::remove(char const* name) {
   }
 }
 
-void MediaLookupTable::generateNewName(char* mediumName,
-				       unsigned /*maxLen*/) {
-  // We should really use snprintf() here, but not all systems have it
-  sprintf(mediumName, "liveMedia%d", fNameGenerator++);
+void MediaLookupTable::generateNewName(char* mediumName, unsigned maxLen) {
+  snprintf(mediumName, maxLen, "liveMedia%d", fNameGenerator++);
 }
 
 MediaLookupTable::MediaLookupTable(UsageEnvironment& env)

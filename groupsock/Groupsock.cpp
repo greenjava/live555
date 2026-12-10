@@ -13,7 +13,7 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // 'Group sockets'
 // Implementation
 
@@ -248,12 +248,12 @@ void Groupsock::removeAllDestinations() {
 }
 
 void Groupsock::multicastSendOnly() {
-  // We disable this code for now, because - on some systems - leaving the multicast group seems to cause sent packets
-  // to not be received by other applications (at least, on the same host).
+  // We disable this code for now, because - on some systems - leaving the multicast group seems
+  // to cause sent packets to not be received by other applications (at least, on the same host).
 #if 0
-  socketLeaveGroup(env(), socketNum(), groupAddress(r);
+  socketLeaveGroup(env(), socketNum(), groupAddress());
   for (destRecord* dests = fDests; dests != NULL; dests = dests->fNext) {
-    socketLeaveGroup(env(), socketNum(), dests->fGroupEId.groupAddress(r);
+    socketLeaveGroup(env(), socketNum(), dests->fGroupEId.groupAddress());
   }
 #endif
 }
@@ -425,7 +425,7 @@ static Boolean setGroupsockBySocket(UsageEnvironment& env, int sock,
     // Make sure the "sock" parameter is in bounds:
     if (sock < 0) {
       char buf[100];
-      sprintf(buf, "trying to use bad socket (%d)", sock);
+      snprintf(buf, sizeof buf, "trying to use bad socket (%d)", sock);
       env.setResultMsg(buf);
       break;
     }
@@ -437,7 +437,7 @@ static Boolean setGroupsockBySocket(UsageEnvironment& env, int sock,
       = (sockets->Lookup((char*)(long)sock) != 0);
     if (alreadyExists) {
       char buf[100];
-      sprintf(buf, "Attempting to replace an existing socket (%d)", sock);
+      snprintf(buf, sizeof buf, "Attempting to replace an existing socket (%d)", sock);
       env.setResultMsg(buf);
       break;
     }

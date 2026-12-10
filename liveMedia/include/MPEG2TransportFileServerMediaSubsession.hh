@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A 'ServerMediaSubsession' object that creates new, unicast, "RTPSink"s
 // on demand, from a MPEG-2 Transport Stream file.
 // C++ header
@@ -62,9 +62,8 @@ private: // redefined virtual functions
   // more than just the input source, we reimplement some functions that are
   // already implemented in "OnDemandServerMediaSubsession", rather than
   // reimplementing "seekStreamSource()" and "setStreamSourceScale()":
-  virtual void startStream(unsigned clientSessionId, void* streamToken,
-                           TaskFunc* rtcpRRHandler,
-                           void* rtcpRRHandlerClientData,
+  virtual void startStream(unsigned clientSessionId, void* streamToken, int tcpSocketNum,
+                           TaskFunc* rtcpRRHandler, void* rtcpRRHandlerClientData,
                            unsigned short& rtpSeqNum,
                            unsigned& rtpTimestamp,
 			   ServerRequestAlternativeByteHandler* serverRequestAlternativeByteHandler,
@@ -72,7 +71,7 @@ private: // redefined virtual functions
   virtual void pauseStream(unsigned clientSessionId, void* streamToken);
   virtual void seekStream(unsigned clientSessionId, void* streamToken, double& seekNPT, double streamDuration, u_int64_t& numBytes);
   virtual void setStreamScale(unsigned clientSessionId, void* streamToken, float scale);
-  virtual void deleteStream(unsigned clientSessionId, void*& streamToken);
+  virtual Boolean deleteStream(unsigned clientSessionId, void*& streamToken);
 
   // The virtual functions that are usually implemented by "ServerMediaSubsession"s:
   virtual FramedSource* createNewStreamSource(unsigned clientSessionId,

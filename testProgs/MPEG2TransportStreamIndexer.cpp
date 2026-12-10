@@ -13,7 +13,7 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
-// Copyright (c) 1996-2025, Live Networks, Inc.  All rights reserved
+// Copyright (c) 1996-2027, Live Networks, Inc.  All rights reserved
 // A program that reads an existing MPEG-2 Transport Stream file,
 // and generates a separate index file that can be used - by our RTSP server
 // implementation - to support 'trick play' operations when streaming the
@@ -65,18 +65,22 @@ int main(int argc, char const** argv) {
     = MPEG2IFrameIndexFromTransportStream::createNew(*env, input);
 
   // The output file name is the same as the input file name, except with suffix ".tsx":
-  char* outputFileName = new char[len+2]; // allow for trailing x\0
-  sprintf(outputFileName, "%sx", inputFileName);
+  size_t const outputFileNameLen = len+2; // allow for trailing x\0
+  char* outputFileName = new char[outputFileNameLen];
+  snprintf(outputFileName, outputFileNameLen, "%sx", inputFileName);
 
   // Open the output file (for writing), as a 'file sink':
   MediaSink* output = FileSink::createNew(*env, outputFileName);
   if (output == NULL) {
     *env << "Failed to open output file \"" << outputFileName << "\"\n";
+    delete[] outputFileName;
     exit(1);
   }
 
   // Start playing, to generate the output index file:
   *env << "Writing index file \"" << outputFileName << "\"...";
+  delete[] outputFileName;
+
   output->startPlaying(*indexer, afterPlaying, NULL);
 
   env->taskScheduler().doEventLoop(); // does not return

@@ -13,10 +13,14 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // Basic Usage Environment: for a simple, non-scripted, console application
 // Implementation
 
+// REMINDER: You should not make major changes to this code.  This code is intended to
+// implement just a basic, simple task scheduler.  If you want a more complex task scheduler,
+// then you should use subclassing, with separate source code files.
+// See: http://live555.com/liveMedia/faq.html#modifying-and-extending
 
 #include "BasicUsageEnvironment.hh"
 #include "HandlerSet.hh"
@@ -111,7 +115,13 @@ void BasicTaskScheduler::SingleStep(unsigned maxDelayTime) {
 	// that had already been closed) being used in "select()" - we print out the sockets that were being used in "select()",
 	// to assist in debugging:
 	fprintf(stderr, "socket numbers used in the select() call:");
-	for (int i = 0; i < 10000; ++i) {
+	for (int i = 0; i <
+#if defined(FD_SETSIZE)
+	       FD_SETSIZE;
+#else
+	       fMaxNumSockets;
+#endif
+	       ++i) {
 	  if (FD_ISSET(i, &fReadSet) || FD_ISSET(i, &fWriteSet) || FD_ISSET(i, &fExceptionSet)) {
 	    fprintf(stderr, " %d(", i);
 	    if (FD_ISSET(i, &fReadSet)) fprintf(stderr, "r");

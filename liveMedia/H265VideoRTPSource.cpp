@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // H.265 Video RTP Sources
 // Implementation
 
@@ -200,7 +200,7 @@ unsigned H265BufferedPacket
     // The next 2 bytes are the NAL unit size:
     if (dataSize < 2) break;
     resultNALUSize = (framePtr[0]<<8)|framePtr[1];
-    framePtr += 2;
+    framePtr += 2; dataSize -= 2;
     break;
   }
   default: {

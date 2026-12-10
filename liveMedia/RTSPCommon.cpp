@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // Common routines used by both RTSP clients and servers
 // Implementation
 
@@ -67,7 +67,8 @@ Boolean parseRTSPRequestString(char const* reqStr, unsigned reqStrSize,
   unsigned i;
   for (i = 0; i < reqStrSize; ++i) {
     char c = reqStr[i];
-    if (!(c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0')) break;
+    if (c == '\0') return False; // the NULL character isn't allowed
+    if (!(c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
   }
   if (i == reqStrSize) return False; // The request consisted of nothing but whitespace!
 
@@ -166,9 +167,9 @@ Boolean parseRTSPRequestString(char const* reqStr, unsigned reqStrSize,
       for (n = 0; n < resultCSeqMaxSize-1 && j < reqStrSize; ++n,++j) {
 	char c = reqStr[j];
 	if (c == '\r' || c == '\n') {
-	  parseSucceeded = True;
+	  if (n > 0) parseSucceeded = True; // The CSeq string must be non-empty
 	  break;
-	}
+	} else if (!(c >= '0' && c <= '9')) break; // The CSeq string must be numeric
 
 	resultCSeq[n] = c;
       }
@@ -257,7 +258,7 @@ Boolean parseRangeParam(char const* paramStr,
     rangeStart = rangeEnd = 0.0;
 
     char const* utcTimes = &paramStr[numCharsMatched3];
-    size_t len = strlen(utcTimes) + 1;
+    size_t const len = strlen(utcTimes) + 1;
     char* as = new char[len];
     char* ae = new char[len];
     int sscanfResult = sscanf(utcTimes, "%[^-]-%[^\r\n]", as, ae);
@@ -271,8 +272,8 @@ Boolean parseRangeParam(char const* paramStr,
       delete[] as; delete[] ae;
       return False;
     }
-  } else if (sscanf(paramStr, "smtpe = %n", &numCharsMatched4) == 0 && numCharsMatched4 > 0) {
-    // We accept "smtpe=" parameters, but currently do not interpret them.
+  } else if (sscanf(paramStr, "smpte = %n", &numCharsMatched4) == 0 && numCharsMatched4 > 0) {
+    // We accept "smpte=" parameters, but currently do not interpret them.
   } else {
     return False; // The header is malformed
   }

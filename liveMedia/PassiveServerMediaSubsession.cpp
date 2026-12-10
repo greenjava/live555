@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A 'ServerMediaSubsession' object that represents an existing
 // 'RTPSink', rather than one that creates new 'RTPSink's on demand.
 // Implementation
@@ -109,7 +109,7 @@ PassiveServerMediaSubsession::sdpLines(int /*addressFamily*/) {
       "%s"
       "%s"
       "a=control:%s\r\n";
-    unsigned sdpFmtSize = strlen(sdpFmt)
+    size_t const sdpFmtSize = strlen(sdpFmt)
       + strlen(mediaType) + 5 /* max short len */ + 1 + 3 /* max char len */
       + 3/*IP4 or IP6*/ + strlen(groupAddressStr.val()) + 3 /* max char len */
       + 20 /* max int len */
@@ -120,21 +120,21 @@ PassiveServerMediaSubsession::sdpLines(int /*addressFamily*/) {
       + strlen(auxSDPLine)
       + strlen(trackId());
     char* sdpLines = new char[sdpFmtSize];
-    sprintf(sdpLines, sdpFmt,
-	    mediaType, // m= <media>
-	    portNum, // m= <port>
-	    fParentSession->streamingUsesSRTP ? "S" : "",
-	    rtpPayloadType, // m= <fmt list>
-	    gs.groupAddress().ss_family == AF_INET ? "IP4" : "IP6", // c= address type
-	    groupAddressStr.val(), // c= <connection address>
-	    ttl, // c= TTL
-	    estBitrate, // b=AS:<bandwidth>
-	    rtpmapLine, // a=rtpmap:... (if present)
-	    keyMgmtLine, // a=key-mgmt:... (if present)
-	    rtcpmuxLine, // a=rtcp-mux:... (if present)
-	    rangeLine, // a=range:... (if present)
-	    auxSDPLine, // optional extra SDP line
-	    trackId()); // a=control:<track-id>
+    snprintf(sdpLines, sdpFmtSize, sdpFmt,
+	     mediaType, // m= <media>
+	     portNum, // m= <port>
+	     fParentSession->streamingUsesSRTP ? "S" : "",
+	     rtpPayloadType, // m= <fmt list>
+	     gs.groupAddress().ss_family == AF_INET ? "IP4" : "IP6", // c= address type
+	     groupAddressStr.val(), // c= <connection address>
+	     ttl, // c= TTL
+	     estBitrate, // b=AS:<bandwidth>
+	     rtpmapLine, // a=rtpmap:... (if present)
+	     keyMgmtLine, // a=key-mgmt:... (if present)
+	     rtcpmuxLine, // a=rtcp-mux:... (if present)
+	     rangeLine, // a=range:... (if present)
+	     auxSDPLine, // optional extra SDP line
+	     trackId()); // a=control:<track-id>
     delete[] (char*)rangeLine; delete[] keyMgmtLine; delete[] rtpmapLine;
 
     fSDPLines = strDup(sdpLines);
@@ -149,7 +149,7 @@ void PassiveServerMediaSubsession
 		      struct sockaddr_storage const& clientAddress,
 		      Port const& /*clientRTPPort*/,
 		      Port const& clientRTCPPort,
-		      int /*tcpSocketNum*/,
+		      Boolean /*streamUsingTCP*/,
 		      unsigned char /*rtpChannelId*/,
 		      unsigned char /*rtcpChannelId*/,
 		      TLSState* /*tlsState*/,
@@ -185,14 +185,13 @@ void PassiveServerMediaSubsession
   fClientRTCPSourceRecords->Add((char const*)clientSessionId, source);
 }
 
-void PassiveServerMediaSubsession::startStream(unsigned clientSessionId,
-					       void* /*streamToken*/,
-					       TaskFunc* rtcpRRHandler,
-					       void* rtcpRRHandlerClientData,
-					       unsigned short& rtpSeqNum,
-					       unsigned& rtpTimestamp,
-					       ServerRequestAlternativeByteHandler* /*serverRequestAlternativeByteHandler*/,
-					       void* /*serverRequestAlternativeByteHandlerClientData*/) {
+void PassiveServerMediaSubsession
+::startStream(unsigned clientSessionId, void* /*streamToken*/, int /*tcpSocketNum*/,
+	      TaskFunc* rtcpRRHandler, void* rtcpRRHandlerClientData,
+	      unsigned short& rtpSeqNum,
+	      unsigned& rtpTimestamp,
+	      ServerRequestAlternativeByteHandler* /*serverRequestAlternativeByteHandler*/,
+	      void* /*serverRequestAlternativeByteHandlerClientData*/) {
   rtpSeqNum = fRTPSink.currentSeqNo();
   rtpTimestamp = fRTPSink.presetNextTimestamp();
 
@@ -234,7 +233,7 @@ void PassiveServerMediaSubsession
   rtcp = fRTCPInstance;
 }
 
-void PassiveServerMediaSubsession::deleteStream(unsigned clientSessionId, void*& /*streamToken*/) {
+Boolean PassiveServerMediaSubsession::deleteStream(unsigned clientSessionId, void*& /*streamToken*/) {
   // Lookup and remove the 'RTCPSourceRecord' for this client.  Also turn off RTCP "RR" handling:
   RTCPSourceRecord* source = (RTCPSourceRecord*)(fClientRTCPSourceRecords->Lookup((char const*)clientSessionId));
   if (source != NULL) {
@@ -245,4 +244,6 @@ void PassiveServerMediaSubsession::deleteStream(unsigned clientSessionId, void*&
     fClientRTCPSourceRecords->Remove((char const*)clientSessionId);
     delete source;
   }
+
+  return True;
 }

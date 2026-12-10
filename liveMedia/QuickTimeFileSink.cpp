@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A sink that generates a QuickTime file from a composite media session
 // Implementation
 
@@ -1902,7 +1902,7 @@ addAtom(avcC);
   if (psets == NULL) return 0;
 
   char const* spsBase64 = psets;
-  size_t comma_pos = strcspn(psets, ",");
+  size_t const comma_pos = strcspn(psets, ",");
   psets[comma_pos] = '\0';
 
   char const* ppsBase64 = &psets[comma_pos+1];

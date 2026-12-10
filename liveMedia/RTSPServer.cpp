@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A RTSP server
 // Implementation
 
@@ -156,13 +156,6 @@ char const* RTSPServer::allowedCommandNames() {
 UserAuthenticationDatabase* RTSPServer::getAuthenticationDatabaseForCommand(char const* /*cmdName*/) {
   // default implementation
   return fAuthDB;
-}
-
-Boolean RTSPServer::specialClientAccessCheck(int /*clientSocket*/,
-					     struct sockaddr_storage const& /*clientAddr*/,
-					     char const* /*urlSuffix*/) {
-  // default implementation
-  return True;
 }
 
 Boolean RTSPServer::specialClientUserAccessCheck(int /*clientSocket*/,
@@ -373,12 +366,32 @@ void RTSPServer::RTSPClientConnection
 }
 
 void RTSPServer::RTSPClientConnection
-::handleCmd_SET_PARAMETER(char const* /*fullRequestStr*/) {
+::handleCmd_SET_PARAMETER(char const* fullRequestStr) {
+  // If we're authenticating, then any attempt to change state should be checked:
+  if (!authenticationOK("SET_PARAMETER", "", fullRequestStr)) return;
+
   // By default, we implement "SET_PARAMETER" (on the entire server) just as a 'no op', and send back an empty response.
   // (If you want to handle this type of "SET_PARAMETER" differently, you can do so by defining a subclass of "RTSPServer"
   // and "RTSPServer::RTSPClientConnection", and then reimplement this virtual function in your subclass.)
   setRTSPResponse("200 OK");
 }
+
+// A class used to implement "DESCRIBE" (possibly asynchronously).  It consists of
+// a "RTSPServer" (reference), and an id for a "RTSPClientConnection".
+
+class ServerConnectionPair {
+public:
+  ServerConnectionPair(RTSPServer& server, u_int32_t connectionId)
+    : fServer(server), fConnectionId(connectionId) {}
+  ~ServerConnectionPair() {}
+
+  RTSPServer& server() const { return fServer; }
+  u_int32_t connectionId() const { return fConnectionId; }
+
+private:
+  RTSPServer& fServer;
+  u_int32_t fConnectionId;
+};
 
 void RTSPServer::RTSPClientConnection
 ::handleCmd_DESCRIBE(char const* urlPreSuffix, char const* urlSuffix, char const* fullRequestStr) {
@@ -397,13 +410,22 @@ void RTSPServer::RTSPClientConnection
   // for "application/sdp", because that's what we're sending back #####
     
   // Begin by looking up the "ServerMediaSession" object for the specified "urlTotalSuffix":
-  fOurServer.lookupServerMediaSession(urlTotalSuffix, DESCRIBELookupCompletionFunction, this);
+  ServerConnectionPair* scPair = new ServerConnectionPair(fOurRTSPServer, id());
+  fOurServer.lookupServerMediaSession(urlTotalSuffix, DESCRIBELookupCompletionFunction, scPair);
 }
 
 void RTSPServer::RTSPClientConnection
-::DESCRIBELookupCompletionFunction(void* clientData, ServerMediaSession* sessionLookedUp) {
-  RTSPServer::RTSPClientConnection* connection = (RTSPServer::RTSPClientConnection*)clientData;
-  connection->handleCmd_DESCRIBE_afterLookup(sessionLookedUp);
+::DESCRIBELookupCompletionFunction(void* clientData, ServerMediaSession* smsLookedUp) {
+  ServerConnectionPair* scPair = (ServerConnectionPair*)clientData;
+  RTSPServer& server = scPair->server();
+  u_int32_t connectionId = scPair->connectionId();
+  RTSPClientConnection* ourClientConnection
+    = (RTSPClientConnection*)(server.lookupClientConnection(connectionId));
+
+  if (ourClientConnection != NULL) {
+    ourClientConnection->handleCmd_DESCRIBE_afterLookup(smsLookedUp);
+  }
+  delete scPair;
 }
 
 void RTSPServer::RTSPClientConnection
@@ -606,6 +628,9 @@ void RTSPServer::RTSPClientConnection::handleHTTPCmd_TunnelingGET(char const* se
   // can find us:
   if (fOurRTSPServer.fClientConnectionsForHTTPTunneling == NULL) {
     fOurRTSPServer.fClientConnectionsForHTTPTunneling = HashTable::create(STRING_HASH_KEYS);
+  } else if (fOurSessionCookie != NULL) {
+    // This connection can have only one 'session cookie' in use at one time:
+    fOurRTSPServer.fClientConnectionsForHTTPTunneling->Remove(fOurSessionCookie);
   }
   delete[] fOurSessionCookie; fOurSessionCookie = strDup(sessionCookie);
   fOurRTSPServer.fClientConnectionsForHTTPTunneling->Add(sessionCookie, (void*)this);
@@ -643,6 +668,10 @@ Boolean RTSPServer::RTSPClientConnection
   fprintf(stderr, "Handled HTTP \"POST\" request (client input socket: %d)\n", fClientInputSocket);
 #endif
   
+  // If we were receiving RTP/RTCP-over-TCP on our input socket, then stop this now.
+  // (Future data received on this socket is assumed to be Base64-encoded RTSP commands.)
+  fOurRTSPServer.stopTCPStreamingOnSocket(fClientInputSocket);
+
   // Change the previous "RTSPClientSession" object's input socket to ours.  It will be used for subsequent requests:
   prevClientConnection->changeClientInputSocket(fClientInputSocket, fInputTLS,
 						extraData, extraDataSize);
@@ -864,36 +893,33 @@ void RTSPServer::RTSPClientConnection::handleRequestBytes(int newBytesRead) {
       } else if (strcmp(cmdName, "DESCRIBE") == 0) {
 	handleCmd_DESCRIBE(urlPreSuffix, urlSuffix, (char const*)fRequestBuffer);
       } else if (strcmp(cmdName, "SETUP") == 0) {
-	Boolean areAuthenticated = True;
+	// First, make sure that we're authenticated to perform this command:
+	char urlTotalSuffix[2*RTSP_PARAM_STRING_MAX];
+	    // enough space for urlPreSuffix/urlSuffix'\0'
+	urlTotalSuffix[0] = '\0';
+	if (urlPreSuffix[0] != '\0') {
+	  strcat(urlTotalSuffix, urlPreSuffix);
+	  strcat(urlTotalSuffix, "/");
+	}
+	strcat(urlTotalSuffix, urlSuffix);
 
-	if (!requestIncludedSessionId) {
-	  // No session id was present in the request.
-	  // So create a new "RTSPClientSession" object for this request.
-
-	  // But first, make sure that we're authenticated to perform this command:
-	  char urlTotalSuffix[2*RTSP_PARAM_STRING_MAX];
-	      // enough space for urlPreSuffix/urlSuffix'\0'
-	  urlTotalSuffix[0] = '\0';
-	  if (urlPreSuffix[0] != '\0') {
-	    strcat(urlTotalSuffix, urlPreSuffix);
-	    strcat(urlTotalSuffix, "/");
-	  }
-	  strcat(urlTotalSuffix, urlSuffix);
-	  if (authenticationOK("SETUP", urlTotalSuffix, (char const*)fRequestBuffer)) {
+	if (authenticationOK("SETUP", urlTotalSuffix, (char const*)fRequestBuffer)) {
+	  if (!requestIncludedSessionId) {
+	    // No session id was present in the request.
+	    // So create a new "RTSPClientSession" object for this request.
 	    clientSession
 	      = (RTSPServer::RTSPClientSession*)fOurRTSPServer.createNewClientSessionWithId();
-	  } else {
-	    areAuthenticated = False;
 	  }
-	}
-	if (clientSession != NULL) {
-	  clientSession->handleCmd_SETUP(this, urlPreSuffix, urlSuffix, (char const*)fRequestBuffer);
-	  playAfterSetup = clientSession->fStreamAfterSETUP;
-	} else if (areAuthenticated) {
+
+	  if (clientSession != NULL) {
+	    clientSession->handleCmd_SETUP(this, urlPreSuffix, urlSuffix, (char const*)fRequestBuffer);
+	    playAfterSetup = clientSession->fStreamAfterSETUP;
+	  } else {
 #ifdef DEBUG
-	  fprintf(stderr, "Calling handleCmd_sessionNotFound() (case 2)\n");
+	    fprintf(stderr, "Calling handleCmd_sessionNotFound() (case 2)\n");
 #endif
-	  handleCmd_sessionNotFound();
+	    handleCmd_sessionNotFound();
+	  }
 	}
       } else if (strcmp(cmdName, "TEARDOWN") == 0
 		 || strcmp(cmdName, "PLAY") == 0
@@ -957,9 +983,12 @@ void RTSPServer::RTSPClientConnection::handleRequestBytes(int newBytesRead) {
 	  } else {
 	    handleHTTPCmd_StreamingGET(urlSuffix, (char const*)fRequestBuffer);
 	  }
-	} else if (strcmp(cmdName, "GET") == 0) {
+	} else if (strcmp(cmdName, "GET") == 0 && fClientOutputSocket == fClientInputSocket) {
+	  // We allow a HTTP "GET" (to set up HTTP tunneling) only if not already tunneling
 	  handleHTTPCmd_TunnelingGET(sessionCookie);
-	} else if (strcmp(cmdName, "POST") == 0) {
+	} else if (strcmp(cmdName, "POST") == 0 && fClientOutputSocket == fClientInputSocket) {
+	  // We allow a HTTP "GET" (to set up HTTP tunneling) only if not already tunneling
+
 	  // We might have received additional data following the HTTP "POST" command - i.e., the first Base64-encoded RTSP command.
 	  // Check for this, and handle it if it exists:
 	  unsigned char const* extraData = fLastCRLF+4;
@@ -1083,11 +1112,6 @@ static Boolean parseAuthorizationHeader(char const* buf,
 
 Boolean RTSPServer::RTSPClientConnection
 ::authenticationOK(char const* cmdName, char const* urlSuffix, char const* fullRequestStr) {
-  if (!fOurRTSPServer.specialClientAccessCheck(fClientInputSocket, fClientAddr, urlSuffix)) {
-    setRTSPResponse("401 Unauthorized");
-    return False;
-  }
-  
   // If we weren't set up with an authentication database, we're OK:
   UserAuthenticationDatabase* authDB = fOurRTSPServer.getAuthenticationDatabaseForCommand(cmdName);
   if (authDB == NULL) return True;
@@ -1231,6 +1255,9 @@ void RTSPServer::RTSPClientConnection
 			  unsigned char const* extraData, unsigned extraDataSize) {
   // Change the socket number:
   envir().taskScheduler().disableBackgroundHandling(fClientInputSocket);
+  if (fClientInputSocket != fClientOutputSocket) ::closeSocket(fClientInputSocket);
+      // close the old input socket it it's not also being used for output
+  
   fClientInputSocket = newSocketNum;
   envir().taskScheduler().setBackgroundHandling(fClientInputSocket, SOCKET_READABLE|SOCKET_EXCEPTION,
 						incomingRequestHandler, this);
@@ -1256,18 +1283,23 @@ RTSPServer::RTSPClientSession
 ::RTSPClientSession(RTSPServer& ourServer, u_int32_t sessionId)
   : GenericMediaServer::ClientSession(ourServer, sessionId),
     fOurRTSPServer(ourServer), fIsMulticast(False), fStreamAfterSETUP(False),
-    fTCPStreamIdCount(0), fNumStreamStates(0), fStreamStates(NULL) {
+    fTCPStreamIdCount(0), fNumStreamStates(0), fStreamStates(NULL),
+    fURLPreSuffix(NULL), fURLSuffix(NULL), fFullRequestStr(NULL), fTrackId(NULL) {
 }
 
 RTSPServer::RTSPClientSession::~RTSPClientSession() {
   reclaimStreamStates();
+  delete[] fTrackId; delete[] fFullRequestStr; delete[] fURLSuffix; delete[] fURLPreSuffix;
 }
 
 void RTSPServer::RTSPClientSession::deleteStreamByTrack(unsigned trackNum) {
   if (trackNum >= fNumStreamStates) return; // sanity check; shouldn't happen
-  if (fStreamStates[trackNum].subsession != NULL) {
-    fStreamStates[trackNum].subsession->deleteStream(fOurSessionId, fStreamStates[trackNum].streamToken);
-    fStreamStates[trackNum].subsession = NULL;
+  ServerMediaSubsession*& subsession = fStreamStates[trackNum].subsession; // alias
+  
+  if (subsession != NULL) {
+    if (subsession->deleteStream(fOurSessionId, fStreamStates[trackNum].streamToken)) {
+      subsession = NULL;
+    }
   }
   
   // Optimization: If all subsessions have now been deleted, then we can delete ourself now:
@@ -1285,7 +1317,7 @@ void RTSPServer::RTSPClientSession::reclaimStreamStates() {
   for (unsigned i = 0; i < fNumStreamStates; ++i) {
     if (fStreamStates[i].subsession != NULL) {
       fOurRTSPServer.unnoteTCPStreamingOnSocket(fStreamStates[i].tcpSocketNum, this, i);
-      fStreamStates[i].subsession->deleteStream(fOurSessionId, fStreamStates[i].streamToken);
+      (void)fStreamStates[i].subsession->deleteStream(fOurSessionId, fStreamStates[i].streamToken);
     }
   }
   delete[] fStreamStates; fStreamStates = NULL;
@@ -1293,37 +1325,37 @@ void RTSPServer::RTSPClientSession::reclaimStreamStates() {
 }
 
 typedef enum StreamingMode {
+  UNKNOWN,
   RTP_UDP,
   RTP_TCP,
   RAW_UDP
 } StreamingMode;
 
-static void parseTransportHeader(char const* buf,
-				 StreamingMode& streamingMode,
-				 char*& streamingModeString,
-				 char*& destinationAddressStr,
-				 u_int8_t& destinationTTL,
-				 portNumBits& clientRTPPortNum, // if UDP
-				 portNumBits& clientRTCPPortNum, // if UDP
-				 unsigned char& rtpChannelId, // if TCP
-				 unsigned char& rtcpChannelId // if TCP
-				 ) {
+static Boolean parseTransportHeader(char const* buf,
+				    StreamingMode& streamingMode,
+				    char*& streamingModeString,
+				    char*& destinationAddressStr,
+				    u_int8_t& destinationTTL,
+				    portNumBits& clientRTPPortNum, // if UDP
+				    portNumBits& clientRTCPPortNum, // if UDP
+				    u_int8_t& rtpChannelId, // if TCP
+				    u_int8_t& rtcpChannelId // if TCP
+				    ) {
   // Initialize the result parameters to default values:
-  streamingMode = RTP_UDP;
+  streamingMode = UNKNOWN;
   streamingModeString = NULL;
   destinationAddressStr = NULL;
-  destinationTTL = 255;
+  destinationTTL = 0xFF;
   clientRTPPortNum = 0;
   clientRTCPPortNum = 1;
   rtpChannelId = rtcpChannelId = 0xFF;
   
-  portNumBits p1, p2;
-  unsigned ttl, rtpCid, rtcpCid;
+  unsigned p1, p2, ttl, rtpCid, rtcpCid;
   
   // First, find "Transport:"
   while (1) {
-    if (*buf == '\0') return; // not found
-    if (*buf == '\r' && *(buf+1) == '\n' && *(buf+2) == '\r') return; // end of the headers => not found
+    if (*buf == '\0') return False; // not found
+    if (*buf == '\r' && *(buf+1) == '\n' && *(buf+2) == '\r') return False; // end of the headers => not found
     if (_strncasecmp(buf, "Transport:", 10) == 0) break;
     ++buf;
   }
@@ -1331,35 +1363,70 @@ static void parseTransportHeader(char const* buf,
   // Then, run through each of the fields, looking for ones we handle:
   char const* fields = buf + 10;
   while (*fields == ' ') ++fields;
+
+  Boolean badFieldSeen = True; // until we learn otherwise
+  Boolean ttlSeen = False; Boolean clientPortSeen = False; Boolean interleavedSeen = False;
   char* field = strDupSize(fields);
   while (sscanf(fields, "%[^;\r\n]", field) == 1) {
-    if (strcmp(field, "RTP/AVP/TCP") == 0) {
+    badFieldSeen = True; // until we learn otherwise
+    if (strcmp(field, "RTP/AVP/TCP") == 0 || strcmp(field, "RTP/SAVP/TCP") == 0) {
+      if (streamingMode != UNKNOWN) break; // more than one 'streaming mode' is not allowed
+
       streamingMode = RTP_TCP;
-    } else if (strcmp(field, "RAW/RAW/UDP") == 0 ||
-	       strcmp(field, "MP2T/H2221/UDP") == 0) {
+    } else if (strcmp(field, "RTP/AVP") == 0 || strcmp(field, "RTP/AVP/UDP") == 0
+	       || strcmp(field, "RTP/SAVP") == 0) {
+      if (streamingMode != UNKNOWN) break; // more than one 'streaming mode' is not allowed
+
+      streamingMode = RTP_UDP;
+    } else if (strcmp(field, "RAW/RAW/UDP") == 0 || strcmp(field, "MP2T/H2221/UDP") == 0) {
+      if (streamingMode != UNKNOWN) break; // more than one 'streaming mode' is not allowed
+
       streamingMode = RAW_UDP;
       streamingModeString = strDup(field);
     } else if (_strncasecmp(field, "destination=", 12) == 0) {
-      delete[] destinationAddressStr;
+      if (destinationAddressStr != NULL) { // more than one "destination=" is not allowed
+	delete[] destinationAddressStr; destinationAddressStr = NULL;
+	break;
+      }
+
       destinationAddressStr = strDup(field+12);
-    } else if (sscanf(field, "ttl%u", &ttl) == 1) {
+    } else if (sscanf(field, "ttl=%u", &ttl) == 1) {
+      if (ttlSeen) break; ttlSeen = True;
+      if (ttl > 0xFF) break;
+
       destinationTTL = (u_int8_t)ttl;
-    } else if (sscanf(field, "client_port=%hu-%hu", &p1, &p2) == 2) {
-      clientRTPPortNum = p1;
-      clientRTCPPortNum = streamingMode == RAW_UDP ? 0 : p2; // ignore the second port number if the client asked for raw UDP
-    } else if (sscanf(field, "client_port=%hu", &p1) == 1) {
-      clientRTPPortNum = p1;
-      clientRTCPPortNum = streamingMode == RAW_UDP ? 0 : p1 + 1;
+    } else if (sscanf(field, "client_port=%u-%u", &p1, &p2) == 2) {
+      if (clientPortSeen) break; clientPortSeen = True;
+      if (p1 > 0xFFFF || p2 > 0xFFFF) break;
+
+      clientRTPPortNum = (portNumBits)p1;
+      clientRTCPPortNum = streamingMode == RAW_UDP ? 0 : (portNumBits)p2;
+          // ignore the second port number if the client asked for raw UDP
+    } else if (sscanf(field, "client_port=%u", &p1) == 1) {
+      if (clientPortSeen) break; clientPortSeen = True;
+      if (p1 > 0xFFFF || (p1 == 0xFFFF && streamingMode != RAW_UDP)) break;
+
+      clientRTPPortNum = (portNumBits)p1;
+      clientRTCPPortNum = streamingMode == RAW_UDP ? 0 : (portNumBits)(p1+1);
     } else if (sscanf(field, "interleaved=%u-%u", &rtpCid, &rtcpCid) == 2) {
-      rtpChannelId = (unsigned char)rtpCid;
-      rtcpChannelId = (unsigned char)rtcpCid;
+      if (interleavedSeen) break; interleavedSeen = True;
+      if (rtpCid > 0xFF || rtcpCid > 0xFF) break;
+
+      rtpChannelId = (u_int8_t)rtpCid;
+      rtcpChannelId = (u_int8_t)rtcpCid;
     }
+    badFieldSeen = False;
     
     fields += strlen(field);
     while (*fields == ';' || *fields == ' ' || *fields == '\t') ++fields; // skip over separating ';' chars or whitespace
     if (*fields == '\0' || *fields == '\r' || *fields == '\n') break;
   }
   delete[] field;
+
+  if (badFieldSeen) return False;
+  if (streamingMode == UNKNOWN) return False; // no 'streaming mode' was specified
+
+  return True;
 }
 
 static Boolean parsePlayNowHeader(char const* buf) {
@@ -1373,6 +1440,26 @@ static Boolean parsePlayNowHeader(char const* buf) {
   return True;
 }
 
+// A class used to implement "SETUP (possibly asynchronously).  It consists of
+// a "RTSPServer" (reference), a "RTSPClientSession" id,
+// and an id for a "RTSPClientConnection".
+
+class ServerSessionConnectionTriple {
+public:
+  ServerSessionConnectionTriple(RTSPServer& server, u_int32_t sessionId, u_int32_t connectionId)
+    : fServer(server), fSessionId(sessionId), fConnectionId(connectionId) {}
+  ~ServerSessionConnectionTriple() {}
+
+  RTSPServer& server() const { return fServer; }
+  u_int32_t sessionId() const { return fSessionId; }
+  u_int32_t connectionId() const { return fConnectionId; }
+
+private:
+  RTSPServer& fServer;
+  u_int32_t fSessionId;
+  u_int32_t fConnectionId;
+};
+
 void RTSPServer::RTSPClientSession
 ::handleCmd_SETUP(RTSPServer::RTSPClientConnection* ourClientConnection,
 		  char const* urlPreSuffix, char const* urlSuffix, char const* fullRequestStr) {
@@ -1381,27 +1468,45 @@ void RTSPServer::RTSPClientSession
   // in the special case where we have only a single track.  I.e., in this case, we also handle:
   //    "urlPreSuffix" is empty and "urlSuffix" is the session (stream) name, or
   //    "urlPreSuffix" concatenated with "urlSuffix" (with "/" inbetween) is the session (stream) name.
-  fOurClientConnection = ourClientConnection;
-  fURLPreSuffix = urlPreSuffix; fURLSuffix = urlSuffix; fFullRequestStr = fullRequestStr;
-  fTrackId = urlSuffix; // in the normal case
+  delete[] fURLPreSuffix; fURLPreSuffix = strDup(urlPreSuffix);
+  delete[] fURLSuffix; fURLSuffix = strDup(urlSuffix);
+  delete[] fFullRequestStr; fFullRequestStr = strDup(fullRequestStr);
+  delete[] fTrackId; fTrackId = strDup(urlSuffix); // in the normal case
 
   // Begin by checking whether the specified stream name exists:
   char const* streamName = urlPreSuffix; // in the normal case
-  fOurServer.lookupServerMediaSession(streamName, SETUPLookupCompletionFunction1, this,
+  ServerSessionConnectionTriple* sscTriple
+    = new ServerSessionConnectionTriple(fOurRTSPServer, fOurSessionId, ourClientConnection->id());
+  fOurServer.lookupServerMediaSession(streamName, SETUPLookupCompletionFunction1, sscTriple,
 				      fOurServerMediaSession == NULL);
 }
 
 void RTSPServer::RTSPClientSession
-::SETUPLookupCompletionFunction1(void* clientData, ServerMediaSession* sessionLookedUp) {
-  RTSPServer::RTSPClientSession* session = (RTSPServer::RTSPClientSession*)clientData;
-  session->handleCmd_SETUP_afterLookup1(sessionLookedUp);
+::SETUPLookupCompletionFunction1(void* clientData, ServerMediaSession* smsLookedUp) {
+  ServerSessionConnectionTriple* sscTriple = (ServerSessionConnectionTriple*)clientData;
+  RTSPServer& server = sscTriple->server();
+
+  u_int32_t sessionId = sscTriple->sessionId();
+  RTSPClientSession* session = (RTSPClientSession*)(server.lookupClientSession(sessionId));
+
+  if (session != NULL) {
+    u_int32_t connectionId = sscTriple->connectionId();
+    RTSPClientConnection* ourClientConnection
+      = (RTSPClientConnection*)(server.lookupClientConnection(connectionId));
+
+    if (ourClientConnection != NULL) {
+      session->handleCmd_SETUP_afterLookup1(ourClientConnection, smsLookedUp);
+    }
+  }
+  delete sscTriple;
 }
 
 void RTSPServer::RTSPClientSession
-::handleCmd_SETUP_afterLookup1(ServerMediaSession* sms) {
+::handleCmd_SETUP_afterLookup1(RTSPClientConnection* ourClientConnection,
+			       ServerMediaSession* sms) {
   if (sms != NULL) {
     // The lookup succeeded; continue working with the returned "ServerMediaSession":
-    handleCmd_SETUP_afterLookup2(sms);
+    handleCmd_SETUP_afterLookup2(ourClientConnection, sms);
     return;
   }
 
@@ -1416,30 +1521,47 @@ void RTSPServer::RTSPClientSession
     sprintf(concatenatedStreamName, "%s/%s", fURLPreSuffix, fURLSuffix);
     streamName = concatenatedStreamName;
   }
-  fTrackId = NULL;
+  delete[] fTrackId; fTrackId = NULL;
       
   // Check again:
-  fOurServer.lookupServerMediaSession(streamName, SETUPLookupCompletionFunction2, this,
-				      fOurServerMediaSession == NULL);
+  ServerSessionConnectionTriple* sscTriple
+    = new ServerSessionConnectionTriple(fOurRTSPServer, fOurSessionId, ourClientConnection->id());
+  fOurServer.lookupServerMediaSession(streamName, SETUPLookupCompletionFunction2,
+				      sscTriple, fOurServerMediaSession == NULL);
   delete[] concatenatedStreamName;
 }
 
 void RTSPServer::RTSPClientSession
-::SETUPLookupCompletionFunction2(void* clientData, ServerMediaSession* sessionLookedUp) {
-  RTSPServer::RTSPClientSession* session = (RTSPServer::RTSPClientSession*)clientData;
-  session->handleCmd_SETUP_afterLookup2(sessionLookedUp);
+::SETUPLookupCompletionFunction2(void* clientData, ServerMediaSession* smsLookedUp) {
+  ServerSessionConnectionTriple* sscTriple = (ServerSessionConnectionTriple*)clientData;
+  RTSPServer& server = sscTriple->server();
+
+  u_int32_t sessionId = sscTriple->sessionId();
+  RTSPClientSession* session = (RTSPClientSession*)(server.lookupClientSession(sessionId));
+
+  if (session != NULL) {
+    u_int32_t connectionId = sscTriple->connectionId();
+    RTSPClientConnection* ourClientConnection
+      = (RTSPClientConnection*)(server.lookupClientConnection(connectionId));
+
+    if (ourClientConnection != NULL) {
+      session->handleCmd_SETUP_afterLookup2(ourClientConnection, smsLookedUp);
+    }
+  }
+  delete sscTriple;
 }
 
 void RTSPServer::RTSPClientSession
-::handleCmd_SETUP_afterLookup2(ServerMediaSession* sms) {
+::handleCmd_SETUP_afterLookup2(RTSPClientConnection* ourClientConnection,
+			       ServerMediaSession* sms) {
   do {
     if (sms == NULL) {
       if (fOurServerMediaSession == NULL) {
 	// The client asked for a stream that doesn't exist (and this session descriptor has not been used before):
-	fOurClientConnection->handleCmd_notFound();
+	ourClientConnection->handleCmd_notFound();
       } else {
 	// The client asked for a stream that doesn't exist, but using a stream id for a stream that does exist. Bad request:
-	fOurClientConnection->handleCmd_bad();
+	ourClientConnection->handleCmd_bad();
       }
       break;
     } else {
@@ -1449,7 +1571,7 @@ void RTSPServer::RTSPClientSession
 	fOurServerMediaSession->incrementReferenceCount();
       } else if (sms != fOurServerMediaSession) {
 	// The client asked for a stream that's different from the one originally requested for this stream id.  Bad request:
-	fOurClientConnection->handleCmd_bad();
+	ourClientConnection->handleCmd_bad();
 	break;
       }
     }
@@ -1464,6 +1586,7 @@ void RTSPServer::RTSPClientSession
       for (unsigned i = 0; i < fNumStreamStates; ++i) {
 	subsession = iter.next();
 	fStreamStates[i].subsession = subsession;
+	fStreamStates[i].streamUsingTCP = False; // for now
 	fStreamStates[i].tcpSocketNum = -1; // for now; may get set for RTP-over-TCP streaming
 	fStreamStates[i].streamToken = NULL; // for now; it may be changed by the "getStreamParameters()" call that comes later
       }
@@ -1490,14 +1613,14 @@ void RTSPServer::RTSPClientSession
       }
       if (trackNum >= fNumStreamStates) {
 	// The specified track id doesn't exist, so this request fails:
-	fOurClientConnection->handleCmd_notFound();
+	ourClientConnection->handleCmd_notFound();
 	break;
       }
     } else {
       // Weird case: there was no track id in the URL.
       // This works only if we have only one subsession:
       if (fNumStreamStates != 1 || fStreamStates[0].subsession == NULL) {
-	fOurClientConnection->handleCmd_bad();
+	ourClientConnection->handleCmd_bad();
 	break;
       }
       trackNum = 0;
@@ -1505,15 +1628,6 @@ void RTSPServer::RTSPClientSession
     }
     // ASSERT: subsession != NULL
     
-    void*& token = fStreamStates[trackNum].streamToken; // alias
-    if (token != NULL) {
-      // We already handled a "SETUP" for this track (to the same client),
-      // so stop any existing streaming of it, before we set it up again:
-      subsession->pauseStream(fOurSessionId, token);
-      fOurRTSPServer.unnoteTCPStreamingOnSocket(fStreamStates[trackNum].tcpSocketNum, this, trackNum);
-      subsession->deleteStream(fOurSessionId, token);
-    }
-
     // Look for a "Transport:" header in the request string, to extract client parameters:
     StreamingMode streamingMode;
     char* streamingModeString = NULL; // set when RAW_UDP streaming is specified
@@ -1521,13 +1635,16 @@ void RTSPServer::RTSPClientSession
     u_int8_t clientsDestinationTTL;
     portNumBits clientRTPPortNum, clientRTCPPortNum;
     unsigned char rtpChannelId, rtcpChannelId;
-    parseTransportHeader(fFullRequestStr, streamingMode, streamingModeString,
-			 clientsDestinationAddressStr, clientsDestinationTTL,
-			 clientRTPPortNum, clientRTCPPortNum,
-			 rtpChannelId, rtcpChannelId);
+    if (!parseTransportHeader(fFullRequestStr, streamingMode, streamingModeString,
+			      clientsDestinationAddressStr, clientsDestinationTTL,
+			      clientRTPPortNum, clientRTCPPortNum,
+			      rtpChannelId, rtcpChannelId)) {
+      ourClientConnection->handleCmd_unsupportedTransport();
+      break;
+    }
     if ((streamingMode == RTP_TCP && rtpChannelId == 0xFF) ||
-	(streamingMode != RTP_TCP && fOurClientConnection->fClientOutputSocket != fOurClientConnection->fClientInputSocket)) {
-      // An anomolous situation, caused by a buggy client.  Either:
+	(streamingMode != RTP_TCP && ourClientConnection->fClientOutputSocket != ourClientConnection->fClientInputSocket)) {
+      // An anomalous situation, caused by a buggy client.  Either:
       //     1/ TCP streaming was requested, but with no "interleaving=" fields.  (QuickTime Player sometimes does this.), or
       //     2/ TCP streaming was not requested, but we're doing RTSP-over-HTTP tunneling (which implies TCP streaming).
       // In either case, we assume TCP streaming, and set the RTP and RTCP channel ids to proper values:
@@ -1535,9 +1652,6 @@ void RTSPServer::RTSPClientSession
       rtpChannelId = fTCPStreamIdCount; rtcpChannelId = fTCPStreamIdCount+1;
     }
     if (streamingMode == RTP_TCP) fTCPStreamIdCount += 2;
-    
-    Port clientRTPPort(clientRTPPortNum);
-    Port clientRTCPPort(clientRTCPPortNum);
     
     // Next, check whether a "Range:" or "x-playNow:" header is present in the request.
     // This isn't legal, but some clients do this to combine "SETUP" and "PLAY":
@@ -1553,11 +1667,19 @@ void RTSPServer::RTSPClientSession
       fStreamAfterSETUP = False;
     }
     
+    void*& token = fStreamStates[trackNum].streamToken; // alias
+    if (token != NULL) {
+      // We already handled a "SETUP" for this track (to the same client),
+      // so stop any existing streaming of it, before we set it up again:
+      subsession->pauseStream(fOurSessionId, token);
+      fOurRTSPServer.unnoteTCPStreamingOnSocket(fStreamStates[trackNum].tcpSocketNum, this, trackNum);
+      fStreamStates[trackNum].streamUsingTCP = False; fStreamStates[trackNum].tcpSocketNum = -1;
+      (void)subsession->deleteStream(fOurSessionId, token);
+    }
+
     // Then, get server parameters from the 'subsession':
     if (streamingMode == RTP_TCP) {
-      // Note that we'll be streaming over the RTSP TCP connection:
-      fStreamStates[trackNum].tcpSocketNum = fOurClientConnection->fClientOutputSocket;
-      fOurRTSPServer.noteTCPStreamingOnSocket(fStreamStates[trackNum].tcpSocketNum, this, trackNum);
+      fStreamStates[trackNum].streamUsingTCP = True;
     }
     struct sockaddr_storage destinationAddress = nullAddress();
         // used to indicate that the address is 'unassigned'
@@ -1583,12 +1705,16 @@ void RTSPServer::RTSPClientSession
     // Make sure that we transmit on the same interface that's used by the client
     // (in case we're a multi-homed server):
     struct sockaddr_storage sourceAddr; SOCKLEN_T namelen = sizeof sourceAddr;
-    getsockname(fOurClientConnection->fClientInputSocket, (struct sockaddr*)&sourceAddr, &namelen);
+    getsockname(ourClientConnection->fClientInputSocket, (struct sockaddr*)&sourceAddr, &namelen);
     
-    subsession->getStreamParameters(fOurSessionId, fOurClientConnection->fClientAddr,
+    Port clientRTPPort(clientRTPPortNum);
+    Port clientRTCPPort(clientRTCPPortNum);
+    
+    subsession->getStreamParameters(fOurSessionId, ourClientConnection->fClientAddr,
 				    clientRTPPort, clientRTCPPort,
-				    fStreamStates[trackNum].tcpSocketNum, rtpChannelId, rtcpChannelId,
-                                    &fOurClientConnection->fTLS,
+				    streamingMode == RTP_TCP,
+				    rtpChannelId, rtcpChannelId,
+                                    &ourClientConnection->fTLS,
 				    destinationAddress, destinationTTL, fIsMulticast,
 				    serverRTPPort, serverRTCPPort,
 				    fStreamStates[trackNum].streamToken);
@@ -1603,14 +1729,18 @@ void RTSPServer::RTSPClientSession
     }
     if (fIsMulticast) {
       switch (streamingMode) {
+          case UNKNOWN: { // shouldn't happen
+	    ourClientConnection->handleCmd_unsupportedTransport();
+	    break;
+	  }
           case RTP_UDP: {
-	    snprintf((char*)fOurClientConnection->fResponseBuffer, sizeof fOurClientConnection->fResponseBuffer,
+	    snprintf((char*)ourClientConnection->fResponseBuffer, sizeof ourClientConnection->fResponseBuffer,
 		     "RTSP/1.0 200 OK\r\n"
 		     "CSeq: %s\r\n"
 		     "%s"
 		     "Transport: RTP/%s;multicast;destination=%s;source=%s;port=%d-%d;ttl=%d\r\n"
 		     "Session: %08X%s\r\n\r\n",
-		     fOurClientConnection->fCurrentCSeq,
+		     ourClientConnection->fCurrentCSeq,
 		     dateHeader(),
 		     fOurRTSPServer.fWeServeSRTP ? "SAVP" : "AVP",
 		     destAddrStr.val(), sourceAddrStr.val(), ntohs(serverRTPPort.num()), ntohs(serverRTCPPort.num()), destinationTTL,
@@ -1619,17 +1749,17 @@ void RTSPServer::RTSPClientSession
 	  }
           case RTP_TCP: {
 	    // multicast streams can't be sent via TCP
-	    fOurClientConnection->handleCmd_unsupportedTransport();
+	    ourClientConnection->handleCmd_unsupportedTransport();
 	    break;
 	  }
           case RAW_UDP: {
-	    snprintf((char*)fOurClientConnection->fResponseBuffer, sizeof fOurClientConnection->fResponseBuffer,
+	    snprintf((char*)ourClientConnection->fResponseBuffer, sizeof ourClientConnection->fResponseBuffer,
 		     "RTSP/1.0 200 OK\r\n"
 		     "CSeq: %s\r\n"
 		     "%s"
 		     "Transport: %s;multicast;destination=%s;source=%s;port=%d;ttl=%d\r\n"
 		     "Session: %08X%s\r\n\r\n",
-		     fOurClientConnection->fCurrentCSeq,
+		     ourClientConnection->fCurrentCSeq,
 		     dateHeader(),
 		     streamingModeString, destAddrStr.val(), sourceAddrStr.val(), ntohs(serverRTPPort.num()), destinationTTL,
 		     fOurSessionId, timeoutParameterString);
@@ -1638,14 +1768,18 @@ void RTSPServer::RTSPClientSession
       }
     } else {
       switch (streamingMode) {
+          case UNKNOWN: { // shouldn't happen
+	    ourClientConnection->handleCmd_unsupportedTransport();
+	    break;
+	  }
           case RTP_UDP: {
-	    snprintf((char*)fOurClientConnection->fResponseBuffer, sizeof fOurClientConnection->fResponseBuffer,
+	    snprintf((char*)ourClientConnection->fResponseBuffer, sizeof ourClientConnection->fResponseBuffer,
 		     "RTSP/1.0 200 OK\r\n"
 		     "CSeq: %s\r\n"
 		     "%s"
 		     "Transport: RTP/%s;unicast;destination=%s;source=%s;client_port=%d-%d;server_port=%d-%d\r\n"
 		     "Session: %08X%s\r\n\r\n",
-		     fOurClientConnection->fCurrentCSeq,
+		     ourClientConnection->fCurrentCSeq,
 		     dateHeader(),
 		     fOurRTSPServer.fWeServeSRTP ? "SAVP" : "AVP",
 		     destAddrStr.val(), sourceAddrStr.val(), ntohs(clientRTPPort.num()), ntohs(clientRTCPPort.num()), ntohs(serverRTPPort.num()), ntohs(serverRTCPPort.num()),
@@ -1654,15 +1788,15 @@ void RTSPServer::RTSPClientSession
 	  }
           case RTP_TCP: {
 	    if (!fOurRTSPServer.fAllowStreamingRTPOverTCP) {
-	      fOurClientConnection->handleCmd_unsupportedTransport();
+	      ourClientConnection->handleCmd_unsupportedTransport();
 	    } else {
-	      snprintf((char*)fOurClientConnection->fResponseBuffer, sizeof fOurClientConnection->fResponseBuffer,
+	      snprintf((char*)ourClientConnection->fResponseBuffer, sizeof ourClientConnection->fResponseBuffer,
 		       "RTSP/1.0 200 OK\r\n"
 		       "CSeq: %s\r\n"
 		       "%s"
 		       "Transport: RTP/AVP/TCP;unicast;destination=%s;source=%s;interleaved=%d-%d\r\n"
 		       "Session: %08X%s\r\n\r\n",
-		       fOurClientConnection->fCurrentCSeq,
+		       ourClientConnection->fCurrentCSeq,
 		       dateHeader(),
 		       destAddrStr.val(), sourceAddrStr.val(), rtpChannelId, rtcpChannelId,
 		       fOurSessionId, timeoutParameterString);
@@ -1670,13 +1804,13 @@ void RTSPServer::RTSPClientSession
 	    break;
 	  }
           case RAW_UDP: {
-	    snprintf((char*)fOurClientConnection->fResponseBuffer, sizeof fOurClientConnection->fResponseBuffer,
+	    snprintf((char*)ourClientConnection->fResponseBuffer, sizeof ourClientConnection->fResponseBuffer,
 		     "RTSP/1.0 200 OK\r\n"
 		     "CSeq: %s\r\n"
 		     "%s"
 		     "Transport: %s;unicast;destination=%s;source=%s;client_port=%d;server_port=%d\r\n"
 		     "Session: %08X%s\r\n\r\n",
-		     fOurClientConnection->fCurrentCSeq,
+		     ourClientConnection->fCurrentCSeq,
 		     dateHeader(),
 		     streamingModeString, destAddrStr.val(), sourceAddrStr.val(), ntohs(clientRTPPort.num()), ntohs(serverRTPPort.num()),
 		     fOurSessionId, timeoutParameterString);
@@ -1737,11 +1871,11 @@ void RTSPServer::RTSPClientSession
   }
   
   if (strcmp(cmdName, "TEARDOWN") == 0) {
-    handleCmd_TEARDOWN(ourClientConnection, subsession);
+    handleCmd_TEARDOWN(ourClientConnection, subsession, fullRequestStr);
   } else if (strcmp(cmdName, "PLAY") == 0) {
     handleCmd_PLAY(ourClientConnection, subsession, fullRequestStr);
   } else if (strcmp(cmdName, "PAUSE") == 0) {
-    handleCmd_PAUSE(ourClientConnection, subsession);
+    handleCmd_PAUSE(ourClientConnection, subsession, fullRequestStr);
   } else if (strcmp(cmdName, "GET_PARAMETER") == 0) {
     handleCmd_GET_PARAMETER(ourClientConnection, subsession, fullRequestStr);
   } else if (strcmp(cmdName, "SET_PARAMETER") == 0) {
@@ -1751,15 +1885,19 @@ void RTSPServer::RTSPClientSession
 
 void RTSPServer::RTSPClientSession
 ::handleCmd_TEARDOWN(RTSPServer::RTSPClientConnection* ourClientConnection,
-		     ServerMediaSubsession* subsession) {
+		     ServerMediaSubsession* subsession, char const* fullRequestStr) {
+  // If we're authenticating, then check here, to protect against use of a stolen session id:
+  if (!ourClientConnection->authenticationOK("TEARDOWN", "", fullRequestStr)) return;
+
   unsigned i;
   for (i = 0; i < fNumStreamStates; ++i) {
-    if (subsession == NULL /* means: aggregated operation */
-	|| subsession == fStreamStates[i].subsession) {
-      if (fStreamStates[i].subsession != NULL) {
+    ServerMediaSubsession*& ssss = fStreamStates[i].subsession; // alias
+    if (subsession == NULL /* means: aggregated operation */ || subsession == ssss) {
+      if (ssss != NULL) {
 	fOurRTSPServer.unnoteTCPStreamingOnSocket(fStreamStates[i].tcpSocketNum, this, i);
-	fStreamStates[i].subsession->deleteStream(fOurSessionId, fStreamStates[i].streamToken);
-	fStreamStates[i].subsession = NULL;
+	if (ssss->deleteStream(fOurSessionId, fStreamStates[i].streamToken)) {
+	  ssss = NULL;
+	}
       }
     }
   }
@@ -1785,6 +1923,9 @@ void RTSPServer::RTSPClientSession
     = fOurRTSPServer.rtspURL(fOurServerMediaSession, ourClientConnection->fClientInputSocket);
   unsigned rtspURLSize = strlen(rtspURL);
   
+  // If we're authenticating, then check here, to protect against use of a stolen session id:
+  if (!ourClientConnection->authenticationOK("PLAY", rtspURL, fullRequestStr)) return;
+
   // Parse the client's "Scale:" header, if any:
   float scale;
   Boolean sawScaleHeader = parseScaleHeader(fullRequestStr, scale);
@@ -1943,8 +2084,15 @@ void RTSPServer::RTSPClientSession
       unsigned short rtpSeqNum = 0;
       unsigned rtpTimestamp = 0;
       if (fStreamStates[i].subsession == NULL) continue;
+
+      if (fStreamStates[i].streamUsingTCP) {
+	// Note that we'll be streaming over the RTSP TCP connection:
+	fStreamStates[i].tcpSocketNum = ourClientConnection->fClientOutputSocket;
+	fOurRTSPServer.noteTCPStreamingOnSocket(fStreamStates[i].tcpSocketNum, this, i);
+      }
       fStreamStates[i].subsession->startStream(fOurSessionId,
 					       fStreamStates[i].streamToken,
+					       fStreamStates[i].tcpSocketNum,
 					       (TaskFunc*)noteClientLiveness, this,
 					       rtpSeqNum, rtpTimestamp,
 					       RTSPServer::RTSPClientConnection::handleAlternativeRequestByte, ourClientConnection);
@@ -1998,7 +2146,10 @@ void RTSPServer::RTSPClientSession
 
 void RTSPServer::RTSPClientSession
 ::handleCmd_PAUSE(RTSPServer::RTSPClientConnection* ourClientConnection,
-		  ServerMediaSubsession* subsession) {
+		  ServerMediaSubsession* subsession, char const* fullRequestStr) {
+  // If we're authenticating, then check here, to protect against use of a stolen session id:
+  if (!ourClientConnection->authenticationOK("PAUSE", "", fullRequestStr)) return;
+
   for (unsigned i = 0; i < fNumStreamStates; ++i) {
     if (subsession == NULL /* means: aggregated operation */
 	|| subsession == fStreamStates[i].subsession) {
@@ -2022,7 +2173,10 @@ void RTSPServer::RTSPClientSession
 
 void RTSPServer::RTSPClientSession
 ::handleCmd_SET_PARAMETER(RTSPServer::RTSPClientConnection* ourClientConnection,
-			  ServerMediaSubsession* /*subsession*/, char const* /*fullRequestStr*/) {
+			  ServerMediaSubsession* /*subsession*/, char const* fullRequestStr) {
+  // If we're authenticating, then any attempt to change state should be checked:
+  if (!ourClientConnection->authenticationOK("SET_PARAMETER", "", fullRequestStr)) return;
+
   // By default, we implement "SET_PARAMETER" just as a 'keep alive', and send back an empty response.
   // (If you want to handle "SET_PARAMETER" properly, you can do so by defining a subclass of "RTSPServer"
   // and "RTSPServer::RTSPClientSession", and then reimplement this virtual function in your subclass.)

@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A filter that breaks up an AC3 audio elementary stream into frames
 // Implementation
 
@@ -227,8 +227,7 @@ AC3AudioStreamParser::~AC3AudioStreamParser() {
   delete[] fSavedFrame;
 }
 
-void AC3AudioStreamParser::registerReadInterest(unsigned char* to,
-						 unsigned maxSize) {
+void AC3AudioStreamParser::registerReadInterest(unsigned char* to, unsigned maxSize) {
   fTo = to;
   fMaxSize = maxSize;
 }
@@ -254,6 +253,13 @@ void AC3AudioStreamParser
 unsigned AC3AudioStreamParser::parseFrame(unsigned& numTruncatedBytes) {
   if (fSavedFrameSize > 0) {
     // We've already read and parsed a frame.  Use it instead:
+    if (fSavedFrameSize > fMaxSize) {
+      numTruncatedBytes = fSavedFrameSize - fMaxSize;
+      fSavedFrameSize = fMaxSize;
+    } else {
+      numTruncatedBytes = 0;
+    }
+
     memmove(fTo, fSavedFrame, fSavedFrameSize);
     delete[] fSavedFrame; fSavedFrame = NULL;
     unsigned frameSize = fSavedFrameSize;
@@ -323,8 +329,7 @@ void AC3AudioStreamParser
   parser->afterGettingSavedFrame1(frameSize);
 }
 
-void AC3AudioStreamParser
-::afterGettingSavedFrame1(unsigned frameSize) {
+void AC3AudioStreamParser::afterGettingSavedFrame1(unsigned frameSize) {
   fSavedFrameSize = frameSize;
   fSavedFrameFlag = ~0;
 }

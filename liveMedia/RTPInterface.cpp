@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // An abstraction of a network interface used for RTP (or RTCP).
 // (This allows the RTP-over-TCP hack (RFC 2326, section 10.12) to
 // be implemented transparently.)
@@ -288,15 +288,14 @@ Boolean RTPInterface::handleRead(unsigned char* buffer, unsigned bufferMaxSize,
     if (totBytesToRead > bufferMaxSize) totBytesToRead = bufferMaxSize;
     unsigned curBytesToRead = totBytesToRead;
     int curBytesRead;
-    // Because we're calling "readSocket()" on a stream socket, we don't expect "fromAddress"
-    // to be filled in, so set it to a 'dummy' value instead:
-    fromAddress.ss_family = AF_INET;
-    ((sockaddr_in&)fromAddress).sin_addr.s_addr = 0;
-    ((sockaddr_in&)fromAddress).sin_port = 0;
+    // Because we're reading from a stream socket, we don't expect "fromAddress"
+    // to be filled in, so call getpeername() instead to try to get this:
+    SOCKLEN_T namelen = sizeof (struct sockaddr_storage);
+    (void)getpeername(tcpSocketNum, (struct sockaddr*)&fromAddress, &namelen);
     
     while ((curBytesRead = (fNextTCPReadTLSState != NULL && fNextTCPReadTLSState->isNeeded)
 	    ? fNextTCPReadTLSState->read(&buffer[bytesRead], curBytesToRead)
-	    : readSocket(envir(), fNextTCPReadStreamSocketNum,
+	    : readSocket(envir(), tcpSocketNum,
 			 &buffer[bytesRead], curBytesToRead,
 			 fromAddress)) > 0) {
       bytesRead += curBytesRead;

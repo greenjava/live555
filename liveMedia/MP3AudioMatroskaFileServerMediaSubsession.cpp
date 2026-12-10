@@ -14,7 +14,7 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 **********/
 // "liveMedia"
-// Copyright (c) 1996-2025 Live Networks, Inc.  All rights reserved.
+// Copyright (c) 1996-2027 Live Networks, Inc.  All rights reserved.
 // A 'ServerMediaSubsession' object that creates new, unicast, "RTPSink"s
 // on demand, from an MP3 audio track within a Matroska file.
 // (Actually, MPEG-1 or MPEG-2 audio file should also work.)
@@ -42,13 +42,20 @@ MP3AudioMatroskaFileServerMediaSubsession::~MP3AudioMatroskaFileServerMediaSubse
 }
 
 void MP3AudioMatroskaFileServerMediaSubsession
-::seekStreamSource(FramedSource* inputSource, double& seekNPT, double /*streamDuration*/, u_int64_t& /*numBytes*/) {
-  FramedSource* sourceMP3Stream;
-  ADUFromMP3Source* aduStream;
-  getBaseStreams(inputSource, sourceMP3Stream, aduStream);
+::seekStreamSource(FramedSource* /*inputSource*/, double& /*seekNPT*/, double /*streamDuration*/, u_int64_t& numBytes) {
+  // Do nothing.
+  // Note that we have to reimplement this as a noop, because the implementation in
+  // our base class ("MP3AudioFileServerMediaSubsession") assumes that our input source
+  // is a "MP3FileSource", rather than a "MatroskaDemuxedTrack".
+  numBytes = 0;
+}
 
-  if (aduStream != NULL) aduStream->resetInput(); // because we're about to seek within its source
-  ((MatroskaDemuxedTrack*)sourceMP3Stream)->seekToTime(seekNPT);
+void MP3AudioMatroskaFileServerMediaSubsession
+::setStreamSourceScale(FramedSource* /*inputSource*/, float /*scale*/) {
+  // Do nothing.
+  // Note that we have to reimplement this as a noop, because the implementation in
+  // our base class ("MP3AudioFileServerMediaSubsession") assumes that our input source
+  // is a "MP3FileSource", rather than a "MatroskaDemuxedTrack".
 }
 
 FramedSource* MP3AudioMatroskaFileServerMediaSubsession
