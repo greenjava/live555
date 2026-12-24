@@ -1423,8 +1423,11 @@ static Boolean parseTransportHeader(char const* buf,
   }
   delete[] field;
 
-  if (badFieldSeen) return False;
-  if (streamingMode == UNKNOWN) return False; // no 'streaming mode' was specified
+  if (badFieldSeen || streamingMode == UNKNOWN) {
+    delete[] streamingModeString; streamingModeString = NULL;
+    delete[] destinationAddressStr; destinationAddressStr = NULL;
+    return False;
+  }
 
   return True;
 }
