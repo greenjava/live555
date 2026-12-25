@@ -2095,7 +2095,7 @@ void RTSPServer::RTSPClientSession
       }
       fStreamStates[i].subsession->startStream(fOurSessionId,
 					       fStreamStates[i].streamToken,
-					       fStreamStates[i].tcpSocketNum,
+					       fStreamStates[i].tcpSocketNum, &ourClientConnection->fTLS,
 					       (TaskFunc*)noteClientLiveness, this,
 					       rtpSeqNum, rtpTimestamp,
 					       RTSPServer::RTSPClientConnection::handleAlternativeRequestByte, ourClientConnection);
